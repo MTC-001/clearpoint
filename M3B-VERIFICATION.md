@@ -315,3 +315,11 @@ PASS final total-supply: uzl = 1000000000000000 (10^15), all 10 point denoms eac
 
 - `build/`（含链数据、pid 文件、导出 genesis、临时脚本、keyring）与节点私钥（`priv_validator_key.json`、`node_key.json`）均由 `.gitignore` 排除。
 - 提交前 `git ls-files` 核查无任何私钥或 `build/` 产物被追踪。
+
+## Git 提交记录（git log -1 --oneline 实测输出）
+
+以下为包含全部 M3-B 验证脚本与报告正文的提交执行 `git log -1 --oneline` 的真实返回：
+
+```text
+46a4677 M3-B: verify 4-node orderbook matching, fault tolerance, and genesis recovery
+```
