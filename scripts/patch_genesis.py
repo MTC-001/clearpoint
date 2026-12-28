@@ -159,6 +159,33 @@ def cmd_balances(args):
     gov_params["burn_vote_veto"] = False
     gov_params["proposal_cancel_ratio"] = "0.000000000000000000"
 
+    app_state["orderbook"] = {
+        "params": {
+            "order_place_fee_uzl": "1000",
+            "max_new_orders_per_block": 2000,
+            "allowed_base_denoms": list(ALL_POINT_DENOMS),
+        },
+        "markets": [
+            {
+                "market_id": "GAME_ZL", "base_denom": "ugame", "quote_denom": "uzl",
+                "tick_size": "100", "min_order_qty": "1000", "max_order_qty": "10000000",
+                "enabled": True,
+            },
+            {
+                "market_id": "MILE_ZL", "base_denom": "umile", "quote_denom": "uzl",
+                "tick_size": "100", "min_order_qty": "1000", "max_order_qty": "10000000",
+                "enabled": True,
+            },
+            {
+                "market_id": "MALL_ZL", "base_denom": "umall", "quote_denom": "uzl",
+                "tick_size": "100", "min_order_qty": "1000", "max_order_qty": "10000000",
+                "enabled": True,
+            },
+        ],
+        "orders": [],
+        "next_order_id": "1",
+    }
+
     doc.setdefault("consensus", {}).setdefault("params", {}).setdefault("block", {})["max_gas"] = "100000000"
     assert supply.get(UZL) == TOTAL_UZL
     for d in ALL_POINT_DENOMS:

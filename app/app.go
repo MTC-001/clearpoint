@@ -82,6 +82,10 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/upgrade"
 	upgradekeeper "github.com/cosmos/cosmos-sdk/x/upgrade/keeper"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+
+	orderbookmodule "github.com/MTC-001/clearpoint/x/orderbook"
+	orderbookkeeper "github.com/MTC-001/clearpoint/x/orderbook/keeper"
+	orderbooktypes "github.com/MTC-001/clearpoint/x/orderbook/types"
 )
 
 const appName = "ClearPointApp"
@@ -96,6 +100,7 @@ var (
 		stakingtypes.NotBondedPoolName:      {authtypes.Burner, authtypes.Staking},
 		stakingtypes.KeyRotationFeePoolName: {authtypes.Burner},
 		govtypes.ModuleName:                 {authtypes.Burner},
+		orderbooktypes.ModuleName:           {},
 	}
 )
 
@@ -106,6 +111,9 @@ func init() {
 				panic(fmt.Sprintf("module %s must not have minter permission", mod))
 			}
 		}
+	}
+	if len(maccPerms[orderbooktypes.ModuleName]) != 0 {
+		panic("orderbook module must have zero maccPerms (no minter or burner)")
 	}
 	var err error
 	DefaultNodeHome, err = clienthelpers.GetNodeHomeDirectory(".clearpointd")
@@ -137,6 +145,7 @@ type ClearPointApp struct {
 	UpgradeKeeper         *upgradekeeper.Keeper
 	EvidenceKeeper        evidencekeeper.Keeper
 	ConsensusParamsKeeper consensusparamkeeper.Keeper
+	OrderBookKeeper       *orderbookkeeper.Keeper
 
 	FeeGrantKeeper feegrantkeeper.Keeper
 	AuthzKeeper    authzkeeper.Keeper
@@ -196,6 +205,7 @@ func NewClearPointApp(
 		feegrant.StoreKey,
 		evidencetypes.StoreKey,
 		authzkeeper.StoreKey,
+		orderbooktypes.StoreKey,
 	)
 
 	stores := make([]storetypes.StoreKey, 0, len(keys))
@@ -274,6 +284,14 @@ func NewClearPointApp(
 		app.BankKeeper,
 		app.StakingKeeper,
 		authtypes.FeeCollectorName,
+		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
+	)
+
+	app.OrderBookKeeper = orderbookkeeper.NewKeeper(
+		appCodec,
+		keys[orderbooktypes.StoreKey],
+		app.BankKeeper,
+		app.DistrKeeper,
 		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 	)
 
@@ -367,6 +385,7 @@ func NewClearPointApp(
 		evidence.NewAppModule(app.EvidenceKeeper),
 		authzmodule.NewAppModule(appCodec, app.AuthzKeeper, app.AccountKeeper, app.BankKeeper, app.interfaceRegistry),
 		consensus.NewAppModule(appCodec, app.ConsensusParamsKeeper),
+		orderbookmodule.NewAppModule(app.OrderBookKeeper),
 	)
 
 	app.BasicModuleManager = module.NewBasicManagerFromManager(
@@ -376,6 +395,7 @@ func NewClearPointApp(
 			govtypes.ModuleName: gov.NewAppModuleBasic(
 				[]govclient.ProposalHandler{},
 			),
+			orderbooktypes.ModuleName: orderbookmodule.NewAppModuleBasic(),
 		})
 	app.BasicModuleManager.RegisterLegacyAminoCodec(legacyAmino)
 	app.BasicModuleManager.RegisterInterfaces(interfaceRegistry)
@@ -391,6 +411,7 @@ func NewClearPointApp(
 		stakingtypes.ModuleName,
 		genutiltypes.ModuleName,
 		authz.ModuleName,
+		orderbooktypes.ModuleName,
 	)
 	app.ModuleManager.SetOrderEndBlockers(
 		banktypes.ModuleName,
@@ -407,6 +428,7 @@ func NewClearPointApp(
 		authtypes.ModuleName,
 		govtypes.ModuleName,
 		banktypes.ModuleName,
+		orderbooktypes.ModuleName,
 		distrtypes.ModuleName,
 		stakingtypes.ModuleName,
 		slashingtypes.ModuleName,
@@ -427,6 +449,7 @@ func NewClearPointApp(
 		stakingtypes.ModuleName,
 		slashingtypes.ModuleName,
 		govtypes.ModuleName,
+		orderbooktypes.ModuleName,
 		genutiltypes.ModuleName,
 		evidencetypes.ModuleName,
 		authz.ModuleName,
@@ -629,5 +652,7 @@ func BlockedAddresses() map[string]bool {
 		modAccAddrs[authtypes.NewModuleAddress(acc).String()] = true
 	}
 	delete(modAccAddrs, authtypes.NewModuleAddress(govtypes.ModuleName).String())
+	// M_escrow must NOT be blocked so external accidental direct transfers to escrow are allowed (SPEC §2.3, T-30)
+	delete(modAccAddrs, authtypes.NewModuleAddress(orderbooktypes.ModuleName).String())
 	return modAccAddrs
 }

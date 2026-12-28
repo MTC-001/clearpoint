@@ -1,0 +1,42 @@
+syntax = "proto3";
+package orderbook.v1;
+
+option go_package = "github.com/MTC-001/clearpoint/x/orderbook/types";
+
+message Params {
+  uint64 order_place_fee_uzl = 1;
+  uint32 max_new_orders_per_block = 2;
+  repeated string allowed_base_denoms = 3;
+}
+
+message Market {
+  string market_id = 1;
+  string base_denom = 2;
+  string quote_denom = 3;
+  uint64 tick_size = 4;
+  uint64 min_order_qty = 5;
+  uint64 max_order_qty = 6;
+  bool enabled = 7;
+}
+
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  BUY = 1;
+  SELL = 2;
+}
+
+message Order {
+  uint64 order_id = 1;
+  string market_id = 2;
+  string owner = 3;
+  Side side = 4;
+  uint64 price = 5;
+  uint64 rem_qty = 6;
+}
+
+message GenesisState {
+  Params params = 1;
+  repeated Market markets = 2;
+  repeated Order orders = 3;
+  uint64 next_order_id = 4;
+}

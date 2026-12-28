@@ -1,0 +1,67 @@
+syntax = "proto3";
+package orderbook.v1;
+
+import "cosmos/msg/v1/msg.proto";
+import "orderbook/v1/orderbook.proto";
+
+option go_package = "github.com/MTC-001/clearpoint/x/orderbook/types";
+
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  rpc RegisterMarket(MsgRegisterMarket) returns (MsgRegisterMarketResponse);
+  rpc SetMarketEnabled(MsgSetMarketEnabled) returns (MsgSetMarketEnabledResponse);
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+  rpc PlaceOrder(MsgPlaceOrder) returns (MsgPlaceOrderResponse);
+  rpc CancelOrder(MsgCancelOrder) returns (MsgCancelOrderResponse);
+}
+
+message MsgRegisterMarket {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  Market market = 2;
+}
+
+message MsgRegisterMarketResponse {}
+
+message MsgSetMarketEnabled {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  string market_id = 2;
+  bool enabled = 3;
+}
+
+message MsgSetMarketEnabledResponse {}
+
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  Params params = 2;
+}
+
+message MsgUpdateParamsResponse {}
+
+message MsgPlaceOrder {
+  option (cosmos.msg.v1.signer) = "creator";
+  string creator = 1;
+  string market_id = 2;
+  Side side = 3;
+  uint64 price = 4;
+  uint64 qty = 5;
+}
+
+message MsgPlaceOrderResponse {
+  uint64 order_id = 1;
+  uint64 remaining_qty = 2;
+  uint64 total_filled_qty = 3;
+  uint64 total_filled_uzl = 4;
+}
+
+message MsgCancelOrder {
+  option (cosmos.msg.v1.signer) = "creator";
+  string creator = 1;
+  string market_id = 2;
+  uint64 order_id = 3;
+}
+
+message MsgCancelOrderResponse {}

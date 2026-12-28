@@ -1,0 +1,126 @@
+syntax = "proto3";
+package orderbook.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos/query/v1/query.proto";
+import "google/api/annotations.proto";
+import "orderbook/v1/orderbook.proto";
+
+option go_package = "github.com/MTC-001/clearpoint/x/orderbook/types";
+
+service Query {
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/params";
+  }
+
+  rpc Market(QueryMarketRequest) returns (QueryMarketResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/markets/{market_id}";
+  }
+
+  rpc Markets(QueryMarketsRequest) returns (QueryMarketsResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/markets";
+  }
+
+  rpc Orderbook(QueryOrderbookRequest) returns (QueryOrderbookResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/orderbook/{market_id}";
+  }
+
+  rpc Order(QueryOrderRequest) returns (QueryOrderResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/orders/{market_id}/{order_id}";
+  }
+
+  rpc OrdersByOwner(QueryOrdersByOwnerRequest) returns (QueryOrdersByOwnerResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/orders_by_owner/{owner}";
+  }
+
+  rpc MarketSummary(QueryMarketSummaryRequest) returns (QueryMarketSummaryResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/market_summary/{market_id}";
+  }
+
+  rpc CheckInvariants(QueryCheckInvariantsRequest) returns (QueryCheckInvariantsResponse) {
+    option (cosmos.query.v1.module_query_safe) = true;
+    option (google.api.http).get = "/orderbook/v1/check_invariants";
+  }
+}
+
+message Level {
+  uint64 price = 1;
+  uint64 total_qty = 2;
+}
+
+message QueryParamsRequest {}
+
+message QueryParamsResponse {
+  Params params = 1;
+}
+
+message QueryMarketRequest {
+  string market_id = 1;
+}
+
+message QueryMarketResponse {
+  Market market = 1;
+}
+
+message QueryMarketsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+message QueryMarketsResponse {
+  repeated Market markets = 1;
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QueryOrderbookRequest {
+  string market_id = 1;
+  uint32 depth = 2;
+}
+
+message QueryOrderbookResponse {
+  repeated Level bids = 1;
+  repeated Level asks = 2;
+}
+
+message QueryOrderRequest {
+  string market_id = 1;
+  uint64 order_id = 2;
+}
+
+message QueryOrderResponse {
+  Order order = 1;
+}
+
+message QueryOrdersByOwnerRequest {
+  string owner = 1;
+  string market_id = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+message QueryOrdersByOwnerResponse {
+  repeated Order orders = 1;
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QueryMarketSummaryRequest {
+  string market_id = 1;
+}
+
+message QueryMarketSummaryResponse {
+  uint64 best_bid = 1;
+  uint64 best_ask = 2;
+  uint64 active_order_count = 3;
+}
+
+message QueryCheckInvariantsRequest {}
+
+message QueryCheckInvariantsResponse {
+  bool ok = 1;
+  string detail = 2;
+}

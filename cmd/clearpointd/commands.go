@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 
+	orderbookcli "github.com/MTC-001/clearpoint/x/orderbook/client/cli"
 	cmtcfg "github.com/cometbft/cometbft/config"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/spf13/cobra"
@@ -40,6 +41,7 @@ func initSDKConfig() {
 	cfg.SetBech32PrefixForConsensusNode("clearvalcons", "clearvalconspub")
 	cfg.SetPurpose(44)
 	cfg.SetCoinType(118)
+	sdk.DefaultBondDenom = "uzl"
 }
 
 func NewRootCmd() *cobra.Command {
@@ -190,6 +192,7 @@ func queryCommand() *cobra.Command {
 		server.QueryBlocksCmd(),
 		authcmd.QueryTxCmd(),
 		server.QueryBlockResultsCmd(),
+		orderbookcli.GetQueryCmd(),
 	)
 	return cmd
 }
@@ -213,6 +216,7 @@ func txCommand() *cobra.Command {
 		authcmd.GetEncodeCommand(),
 		authcmd.GetDecodeCommand(),
 		authcmd.GetSimulateCmd(),
+		orderbookcli.GetTxCmd(),
 	)
 	return cmd
 }
