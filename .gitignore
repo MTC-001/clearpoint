@@ -17,3 +17,11 @@ keyring-file/
 *.pid
 *.tmp
 __pycache__/
+
+# M4 Java indexer build outputs and local secrets
+indexer/target/
+indexer/.env
+
+# JVM crash logs
+hs_err_pid*.log
+replay_pid*.log

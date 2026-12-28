@@ -1,0 +1,25 @@
+server:
+  port: 18081
+
+spring:
+  application:
+    name: clearpoint-indexer
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:15432/clearpoint_indexer}
+    username: ${DB_USERNAME:${POSTGRES_USER:clearpoint}}
+    password: ${DB_PASSWORD:${POSTGRES_PASSWORD:}}
+    hikari:
+      maximum-pool-size: 6
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+indexer:
+  rpc-url: ${INDEXER_RPC_URL:http://127.0.0.1:26657}
+  start-height: ${INDEXER_START_HEIGHT:1}
+  poll-interval-ms: ${INDEXER_POLL_INTERVAL_MS:400}
+
+logging:
+  level:
+    root: info
+    com.clearpoint.indexer: info
