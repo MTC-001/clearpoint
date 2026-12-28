@@ -42,12 +42,13 @@ if python scripts/devnet_proc.py check-pid "$PID" "$NODE"; then
   rm -f "$PID_FILE"
 else
   rc=$?
-  if [ "$rc" = "2" ]; then
-    echo "ERROR: PID $PID is alive but not belonging to $NODE; refusing to kill and keeping pid file" >&2
-    exit 2
+  if [ "$rc" = "1" ]; then
+    echo "$NODE PID $PID is already exited; cleaning pid file"
+    rm -f "$PID_FILE"
+  else
+    echo "ERROR: check-pid failed with unexpected exit code $rc for $NODE (PID $PID); aborting without killing or deleting pid file" >&2
+    exit "$rc"
   fi
-  echo "$NODE PID $PID is already exited; cleaning pid file"
-  rm -f "$PID_FILE"
 fi
 
 # Confirm target process is gone and its RPC port is unreachable
