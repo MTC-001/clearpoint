@@ -338,3 +338,11 @@ PASS C4 supply: umall = 100000000000
 ## 5. Git 管理与 `.gitignore`
 
 - `.gitignore` 保持排除 `build/`、`priv_validator_key.json`、`node_key.json`、`keyring-test/` 等目录和文件；提交前已用 `git status` / `git ls-files` 核查 `build/` 与私钥均未入库。
+
+### Git 提交记录（git log -1 --oneline 实测输出）
+
+以下为包含本模块全部代码、测试、脚本与报告正文的提交执行 `git log -1 --oneline` 的真实返回：
+
+```text
+846848c M3-A: implement x/orderbook matching module, tests, and app integration
+```
