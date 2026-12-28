@@ -293,3 +293,13 @@ New-fee order ZL accounting: user decrease actual=8004000 expected=8004000 (= lo
 ```
 
 核对结论：用户实际减少 ZL `8,004,000` = 锁仓 `8,000,000` + **新挂单费 `2,000`** + gas 手续费 `2,000`；托管专户增加恰好等于锁仓 `8,000,000`（挂单费走社区池不进入托管）；4 个节点 `check-invariants` 均为 `ok=true`。
+
+---
+
+### Git 提交记录（git log -1 --oneline 实测输出）
+
+以下为包含两份提案 JSON、报告正文及零私钥文件的提交执行 `git log -1 --oneline` 的真实返回：
+
+```text
+d535377 G1: gov proposals for platform onboarding and order fee update with live verification
+```
