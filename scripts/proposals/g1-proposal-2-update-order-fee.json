@@ -1,0 +1,29 @@
+{
+  "messages": [
+    {
+      "@type": "/orderbook.v1.MsgUpdateParams",
+      "authority": "clear10d07y265gmmuvt4z0w9aw880jnsr700jezwyz0",
+      "params": {
+        "order_place_fee_uzl": "2000",
+        "max_new_orders_per_block": 2000,
+        "allowed_base_denoms": [
+          "ugame",
+          "umile",
+          "umall",
+          "uasset04",
+          "uasset05",
+          "uasset06",
+          "uasset07",
+          "uasset08",
+          "uasset09",
+          "uasset10"
+        ]
+      }
+    }
+  ],
+  "metadata": "https://clearpoint.local/proposals/g1-update-order-place-fee.json",
+  "deposit": "100000000uzl",
+  "title": "G1-2: Update orderbook order_place_fee_uzl from 1000 to 2000",
+  "summary": "Update full orderbook Params keeping max_new_orders_per_block and all 10 allowed_base_denoms unchanged, setting order_place_fee_uzl to 2000 uzl.",
+  "expedited": false
+}

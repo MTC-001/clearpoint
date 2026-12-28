@@ -1,0 +1,33 @@
+{
+  "messages": [
+    {
+      "@type": "/cosmos.bank.v1beta1.MsgSend",
+      "from_address": "clear10d07y265gmmuvt4z0w9aw880jnsr700jezwyz0",
+      "to_address": "clear1dggvahnjhrvcwl73lzdaw2yhrf6spmemmas39z",
+      "amount": [
+        {
+          "denom": "uasset04",
+          "amount": "100000000000"
+        }
+      ]
+    },
+    {
+      "@type": "/orderbook.v1.MsgRegisterMarket",
+      "authority": "clear10d07y265gmmuvt4z0w9aw880jnsr700jezwyz0",
+      "market": {
+        "market_id": "ASSET04_ZL",
+        "base_denom": "uasset04",
+        "quote_denom": "uzl",
+        "tick_size": "100",
+        "min_order_qty": "1000",
+        "max_order_qty": "10000000",
+        "enabled": true
+      }
+    }
+  ],
+  "metadata": "https://clearpoint.local/proposals/g1-uasset04-platform-d.json",
+  "deposit": "100000000uzl",
+  "title": "G1: Onboard platform D uasset04 reserve and open ASSET04_ZL market",
+  "summary": "Transfer all 100000000000 uasset04 reserve from gov module account to platform-d via bank.MsgSend and register market ASSET04_ZL via orderbook MsgRegisterMarket in a single governance proposal.",
+  "expedited": false
+}
