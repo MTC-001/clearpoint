@@ -174,9 +174,104 @@ python -u scripts/bench_orderbook.py \
      ```json
      {"@type": "/cosmos.auth.v1beta1.BaseAccount", "address": "", "pub_key": null, "account_number": "18262410611666325525", "sequence": "0"}
      ```
-   - 按 Cosmos SDK v0.55.2 源码 `x/auth/types/account_id.go` 的 `GenerateID` 公式（`SHA256(BigEndian(height) || header.AppHash || BigEndian(TxIndex) || acc.GetAddress())` 前 8 字节并置最高位）在本地做哈希反推，`18262410611666325525` 精确匹配且仅匹配：`height=1913`、`header.AppHash`（第 1912 块后的 AppHash）、**`TxIndex=-1`（非普通交易循环索引上下文）**、`address=空（0 字节）`。
-   - 事实边界说明：能确证的是「在系统资源耗尽的高压窗口，node3 在 height=1913、`TxIndex=-1` 的非交易状态上下文中写入了一条空地址 `BaseAccount` 并进入已提交 IAVL 树」，而 node0/2 未写入。由于它不在 `txs_results` 对应交易上下文内，属于链外资源异常期间的状态机外/非标准上下文写入污染；我们**不对此夸大为 `x/orderbook` 撮合确定性缺陷**（本链 `x/orderbook` 模块导出状态在所有节点间完全一致）。
+   - 按 Cosmos SDK v0.55.2 源码 `x/auth/types/account_id.go` 的 `GenerateID` 公式在本地做 SHA-256 反推，`18262410611666325525` 精确匹配且仅匹配输入字节序列：`height=1913`、`blkHeader.AppHash`（32 字节，hex `1009CF53C70534A96EB42D493788BC42FC8EE9FCB95B03BABEF5E6DE00AD8B81`，即第 1912 块后的提交根哈希，`internalFinalizeBlock` 里 `header.AppHash = app.LastCommitID().Hash`）、`int64(TxIndex) = -1`（8 字节大端 `0xffffffffffffffff`）、`acc.GetAddress() = 空字节切片（0 字节）`。节点 3 当时提交的区块日志仍保留在 `build/devnet/node3/node.log:16074–16077`（`num_txs=4`、`root=1009CF53...`、`finalized block block_app_hash=FFB0882E...`），node0 对应日志在 `node0/node.log:18400`（`9DC5138C...`），日志未被覆盖，且 node3 本地执行时**没有打出任何 panic 或错误日志**。
+   - **根因定性更正**：原先这里写的「属于链外资源异常期间的状态机外/非标准上下文写入污染」在逻辑上不成立，予以撤回更正。`GenerateID` 是纯确定性 SHA-256 哈希，该数值能被公式精确复现，本身就证明它是通过 `AccountKeeper.NewAccount` 代码路径计算并写入的状态数据，而不是硬件故障或随机字节损坏。以下为随后做的纯只读源码静态调查结论（未跑压测、未改动链代码与链数据）。
+
 3. **随后共识层分歧放大**：node0/node2（`9DC5` 组）与 node3（`FFB0` 组）对第 1914 块提案的 `Block.Header.AppHash` 互相报 `wrong Block.Header.AppHash` 而 `prevote nil`，第 1914 块始终无法达成 +2/3 预提交，链被安全地停住（BFT 安全优先于活性的体现——宁可停链也绝不提交冲突状态）。
+
+4. **纯只读源码静态调查结果（Cosmos SDK `v0.55.2`，`go list -m -f '{{.Dir}}'` 指向 `C:\Users\86181\go\pkg\mod\github.com\cosmos\cosmos-sdk@v0.55.2`）**
+
+   **(1) `GenerateID` 完整实现与 `NewAccount`/`SetAccount` 调用链**
+
+   `x/auth/types/account_id.go:13–29` 完整代码（`x := digest[:8] | (1<<63)`，因此新生成的 `account_number` 最高位恒为 1，与创世代币顺序编号区分）：
+
+   ```go
+   func GenerateID(ctx sdk.Context, acc sdk.AccountI) uint64 {
+   	blkHeader := ctx.BlockHeader()
+
+   	h := sha256.New()
+   	_ = binary.Write(h, binary.BigEndian, blkHeader.Height)
+   	h.Write(blkHeader.AppHash)
+   	_ = binary.Write(h, binary.BigEndian, int64(ctx.TxIndex()))
+   	h.Write(acc.GetAddress())
+   	if macc, ok := acc.(sdk.ModuleAccountI); ok {
+   		h.Write([]byte(macc.GetName()))
+   	}
+
+   	digest := h.Sum(nil)
+   	x := binary.BigEndian.Uint64(digest[:8])
+   	x |= uint64(1) << 63 // force top bit 1
+   	return x
+   }
+   ```
+
+   - 哈希输入精确含义：`blkHeader.Height`（8B 大端）+ `ctx.BlockHeader().AppHash`（区块头中携带的上一已提交状态根哈希，**不是**本块执行结果）+ `int64(ctx.TxIndex())`（8B 大端）+ `acc.GetAddress()`（账户原始地址字节）+ 若为模块账户再追加 `macc.GetName()` 的 UTF-8 字节；取 digest 前 8 字节并强制第 63 位置 1。由于本次多出的账户不是 `ModuleAccount`（导出 `@type` 为 `BaseAccount`），哈希项末尾没有模块名字节——这与其空地址结果完全自洽。
+   - 全仓 `GenerateID` 引用检索（排除测试）只有 1 个调用点：`x/auth/keeper/keeper.go:209–210` 的 `NextAccountNumber`（`return types.GenerateID(sdk.UnwrapSDKContext(ctx), acc)`），而 `NextAccountNumber` 在全仓也仅有 1 个非接口声明调用点：`x/auth/keeper/account.go:25` 的 `NewAccount`。
+   - `x/auth/keeper/account.go` 相关函数源码（**均无空地址校验**）：
+     - `NewAccountWithAddress`（`13–21` 行）：`acc := ak.proto(); err := acc.SetAddress(addr); ... return ak.NewAccount(ctx, acc)`；`ak.proto()` 在本链为 `authtypes.ProtoBaseAccount`（`x/auth/types/account.go:44–46` 返回 `&BaseAccount{}`）。
+     - `NewAccount`（`24–30` 行）：`if err := acc.SetAccountNumber(ak.NextAccountNumber(ctx, acc)); err != nil { panic(err) } return acc`——只设置 `account_number`，**不检查 `acc.GetAddress()` 是否为空**。
+     - `SetAccount`（`58–63` 行）：`err := ak.Accounts.Set(ctx, acc.GetAddress(), acc)`——直接以 `acc.GetAddress()` 作为 `auth.Accounts` 主表的键。
+     - `BaseAccount.SetAddress`（`x/auth/types/account.go:63–70`）：仅拒绝覆盖非空 `acc.Address`（`len(acc.Address) != 0` 报错），对入参 `addr` 直接执行 `acc.Address = addr.String()`；而 `AccAddress.String()`（`types/address.go:299–302`）在 `len(addr)==0` 时返回 `""`。
+     - `BaseAccount.GetAddress()`（`x/auth/types/account.go:57–60`）：`addr, _ := sdk.AccAddressFromBech32(acc.Address); return addr`——**忽略错误**，当 `acc.Address == ""` 时 `AccAddressFromBech32`（`types/address.go:195–196`）报错并返回 `AccAddress{}`（nil，长度 0）。因此 `GenerateID` 看到 `len(address)=0` 与 `SetAccount` 写出空地址键、以及序列化 `BaseAccount` 里省略 `address` 字段这三件事完全自洽。
+
+   对本项目代码的核查：`grep -rn "NewAccount\|SetAccount\|GenerateID" x/orderbook` 结果 **0 命中**（`app/` 下也仅有 `app/app.go:241` 的 `NewAccountKeeper` 构造器装配，无任何 `SetAccount`/`NewAccount` 业务调用）。导出状态 diff 同样证明 `x/orderbook` 模块自身 KV 在 node0 与 node3 间 100% 一致——这不是 `x/orderbook` 撮合模块写出的账户。
+
+   **(2) 问题 a：什么上下文里 `ctx.TxIndex()` / `ctx.MsgIndex()` 为 `-1`**
+
+   源码事实：
+
+   - `types/context.go:165–166`：`sdk.NewContext` 初始化默认值就是 `txIndex: -1`、`msgIndex: -1`。
+   - 全 SDK 非测试中 `WithTxIndex` **只有一处调用**：`baseapp/baseapp.go:626`（在 `getContextForTx` 内）；`WithMsgIndex` **只有一处调用**：`baseapp/baseapp.go:1015`（在 `runMsgs` 内 `ctx = ctx.WithMsgIndex(i)`）。没有任何 Ante 装饰器或模块代码重置 `TxIndex`。
+   - `getContextForTx`（`baseapp/baseapp.go:616–626`）被 `RunTx` 调用，`RunTx` 的非测试调用点及传入的 `txIndex`：
+     - `CheckTx` / `ReCheckTx`：`baseapp/abci.go:374` 与 `abci.go:388` 显式传 **`txIndex = -1`**（`mode = execModeCheck` 或 `execModeReCheck`）。CheckTx 只执行 AnteHandler，`runMsgs` 在 `baseapp/baseapp.go:1011` 遇到非 `Finalize`/非 `Simulate` 模式直接 `break` 不执行消息。
+     - `PrepareProposalVerifyTx`：`baseapp/baseapp.go:1121` 传 **`txIndex = -1`**（`execModePrepareProposal`）——只在提案构造时逐笔跑 Ante 验证（由默认 `DefaultProposalHandler` 于 `baseapp/abci_utils.go:362` 调用）。
+     - `ProcessProposalVerifyTx`：`baseapp/baseapp.go:1140`传 **`txIndex = -1`**（`execModeProcessProposal`）——提案接收方在 `ProcessProposal` 中逐笔验证（`baseapp/abci_utils.go:443`）。
+     - `FinalizeBlock` 的区块内交易循环：`baseapp/txnrunner/default.go:33` 传的是整数循环下标 `i`（第 1913 块 `i = 0..3`），`deliverTx`（`baseapp/baseapp.go:722`）原样传给 `RunTx`——所以正常交易里的 `MsgSend`/`MsgPlaceOrder` 处理函数看到的 `TxIndex` 是 `0..3`，**不是 `-1`**。
+   - `Simulate`：调用 `RunTx` 时 `GetState(execModeSimulate)` 在 `baseapp/state/manager.go:71–72` 落入 `default` 返回 `checkState`，但 `getContextForTx` 在 `baseapp/baseapp.go:638` 专门 `ctx, _ = ctx.CacheContext()` 把上下文再包了一层缓存分支。
+   - **`FinalizeBlock` 的 `PreBlock` / `BeginBlock` / `EndBlock` 钩子上下文**：`baseapp/baseapp.go:658`（`preBlock`：`ctx := finalizeState.Context().WithEventManager(...)`）、`baseapp/baseapp.go:687`（`beginBlock`：`ctx := app.stateManager.GetState(execModeFinalize).Context()`）、`baseapp/baseapp.go:752`（`endBlock` 同样取 `finalizeState.Context()`）——这三处直接使用 `finalizeState.Context()`，其底层由 `NewContext` 创建且 `TxIndex` 从未被改写（`internalFinalizeBlock` 中 `abci.go:829、851、888、920` 的 `SetContext` 只设置 BlockHeader/GasMeter/GasUsed/GasWanted，从不调用 `WithTxIndex`），因此这三类块钩子里 **`TxIndex()` 恒为 `-1`**（`MsgIndex` 也为 `-1`）。同时这些钩子的 `header.AppHash` 在 `baseapp/abci.go:811、837` 被设为 `app.LastCommitID().Hash`（上一块根哈希 `1009CF53...`），**与我们对幽灵账户 `account_number` 反推命中的三元组 `(height=1913, header.AppHash=1009CF53..., TxIndex=-1)` 逐项精确吻合**。
+
+   **(3) 问题 b：缓存上下文是否写回持久 store、以及空地址账户如何落盘**
+
+   - **Ante 缓存写回与持久化的区别**：`RunTx` 在 `baseapp/baseapp.go:879` 为 AnteHandler 建分支 `anteCtx, msCache = app.cacheTxContext(ctx)`；Ante 成功后在 `baseapp/baseapp.go:919` **无条件执行 `msCache.Write()`**（不按 `ExecMode` 区分，CheckTx/Prepare/Process 都会执行）。但这里的 `msCache` 的父级是 `modeState` 的 `CacheMultiStore`（由各模式 `SetState` 时 `ms := unbranchedStore.CacheMultiStore()` 创建，`baseapp/state/manager.go:86`）。全 `baseapp` 非测试 `.Write()` 检索只有 3 处：上述 `RunTx` 内的两处 `msCache.Write()`（`baseapp.go:919` 和消息阶段的 `baseapp.go:981`，后者仅在 `mode == execModeFinalize` 且 `err == nil` 时执行），以及 `baseapp/abci.go:1128` 的 `app.stateManager.GetState(execModeFinalize).MultiStore.Write()`。`Commit()`（`baseapp/abci.go:1078`）只提交 `app.cms` 并在 `abci.go:1101` 用 `app.cms` 重建 `checkState`——**从不把 `checkState`、`prepareProposalState`、`processProposalState` 的外层 `MultiStore` 写回 `cms`**。因此：
+     - CheckTx / RecheckTx / PrepareProposalVerifyTx / ProcessProposalVerifyTx 中 Ante 写入只停留在各自的内存缓存分支，**不会进入已提交 IAVL 树的 AppHash**。
+     - Simulate 的消息写入分支 `msCache` 也从不 `.Write()`（仅 `Finalize` 写回，`baseapp.go:976–981`），且外层还有 `CacheContext` 隔离——Simulate 同样不会直接改持久 `cms`。
+   - **块钩子（`PreBlock`/`BeginBlock`/`EndBlock`）写入直达 `finalizeState` 并计入 AppHash、却不进 `txs_results`**：这三类钩子拿到的 `ctx` 没有逐笔交易分支缓存，模块 keeper 直接对 `finalizeState.MultiStore` 做 KV 写；随后 `internalFinalizeBlock` 返回，`FinalizeBlock` 调用 `app.workingHash()`（`baseapp/abci.go:1028`），而 `workingHash()` 在 `abci.go:1124–1134` 明确执行：
+     ```go
+     app.stateManager.GetState(execModeFinalize).MultiStore.Write() // line 1128：写入根 MultiStore (app.cms)
+     commitHash := app.cms.WorkingHash()                            // line 1131：据此算出块头 AppHash
+     ```
+     最后在 `Commit()` 中 `app.cms.Commit()` 落盘。**这就是「第 1913 块区块哈希相同、4 笔 `txs_results`（gas/log/events）逐字节完全一致，但 `app_hash` 却不同」的精确机制**：分歧发生在区块级钩子的 KV 写入，而不是逐笔交易消息的执行结果里。同时这也把 `GenerateID` 上下文进一步收窄到了 `FinalizeBlock` 的 **`PreBlock` / `BeginBlock` / `EndBlock` 块钩子（或基于其 `finalizeState.Context()` 派生的直接共享 `finalizeState` 存储的上下文）**。
+
+   - **空地址账户写入路径的调用点清查（未能唯一确定的那一步）**：
+     - 全二进制（含 `CGO_ENABLED=0 go list -deps` 核对实际链接进 `clearpointd` 的全部 Go module 目录）检索 `NewAccount` 的非测试调用源只有 3 处：`NewAccountWithAddress`（`x/auth/keeper/account.go:20`）、`GetModuleAccountAndPermissions`（`x/auth/keeper/keeper.go:270`，走 `NewEmptyModuleAccount` → `NewModuleAddress` = `address.Module(name)` 哈希 20 字节，地址恒非空，排除）、vesting `msg_server.go:64/129/200`（Msg 业务处理器，仅 `runMsgs` 触发，非块钩子，排除）。
+     - 因此必定经由 `NewAccountWithAddress`（`account.go:13–21`），而它的非测试调用点全仓只有 4 行：`x/bank/keeper/send.go:202`（`InputOutputCoins`，仅由 `bank/keeper/msg_server.go:125` 的 `MsgMultiSend` 调用）、`x/bank/keeper/send.go:265`（`ensureAccountCreated` ← `SendCoins`（`send.go:250`）/ `SendCoinsFromVirtual`（`virtual.go:84`）/ `CreditVirtualAccounts`（`virtual.go:165`；本链 `objStoreKey == nil` 在 `virtual.go:147–148` 直接返回 nil，可排除））、`x/authz/keeper/msg_server.go:45`、`x/feegrant/keeper/keeper.go:88`（`GrantAllowance`，仅 `MsgGrantAllowance` 或 `InitGenesis` 调用）。
+     - 其余直接调用 `SetAccount` 的位置（`x/auth/ante/sigverify.go:117` 的 `SetPubKeyDecorator`、`:529` 的 `IncrementSequenceDecorator`（无序交易在 `sigverify.go:506–510` 提前跳过）、`x/bank/keeper/keeper.go:458/475` 的 vesting 追踪）都基于 `GetAccount` 返回的既有账户，不会新算 `GenerateID` 的 `account_number`。
+     - 静态矛盾点：上述块钩子内理论上可达 `NewAccountWithAddress` 的路径是 `bank` 的 `ensureAccountCreated`/`SendCoins`（如分销、质押、治理退款等块级 keeper 调用链），但这些调用点传入的收款方参数（模块账户地址或解码自存储字段的地址）看起来都不应为空；而 `Bech32Codec.StringToBytes`（`x/auth/codec/bech32_codec.go:26–42`）对空字符串会返回错误而非 `nil, nil`。`sendRestriction` 默认无操作（`send.go:549–553` 直接返回原 `toAddr`），本项目未注册任何 `SendRestriction`。因此**在纯静态代码层面，未能把"哪一次具体的 `NewAccount` 调用拿到 `len(addr)==0` 入参"缩小到唯一一行表达式**。
+
+   - **本地日志与备份线索可用性说明**：节点历史日志并未被覆盖（仍在 `build/devnet/node{0,1,2,3}/node.log` 中，已核对精确行号与哈希），恢复前的原始现场备份也完整保留在 `build/m5-recovery-backup/`（`node3-application-1913-diverged.db`、`node1-application-1912.db`、`node1-cs.wal-1913/`、`pre-reset-state/node0..3/cs.wal`、各 `*-pvs.json`）。本次调查对这些备份的副本做了只读底层扫描，在 node3 分歧库中定位到了该账户的原始 KV 键（`s/k:acc/f` 段的 `0x01` 前缀后无地址字节）和 `Any` 值（11 字节 protobuf 仅含 `0x18` 开头的 `account_number` 字段）。但日志与 WAL/LevelDB 数据记录的是执行结果与状态字节，不记录 `NewAccount` 的调用栈；且重启恢复后节点内存中的缓存上下文现场已不可恢复。除上述可复现物证外，更早的运行时细粒度调用栈分支**已不可得，无法进一步缩小到单次运行分支**。
+
+   **(4) 最终根因定性（严格区分已证实事实与未完全闭合的推断）**
+
+   - **已证实（代码 + 数据 + 哈希证据）**：
+     1. 该账户是代码通过 `NewAccount` → `NextAccountNumber` → `GenerateID` 路径按确定性算法创建并经 `SetAccount` 写入的，**不是随机/硬件写坏**（更正原报告"链外随机污染"说法）。
+     2. 写入时上下文满足 `height=1913`、`header.AppHash=app.LastCommitID().Hash(1912)`、`TxIndex=-1`，且 `acc.GetAddress()` 为 0 字节、`BaseAccount.Address == ""`。
+     3. 该写入只在 `FinalizeBlock` 的块级钩子（`PreBlock`/`BeginBlock`/`EndBlock`）或与之共享 `finalizeState` 非分支存储的上下文中才会既不反映在 `txs_results` 又进入已提交 IAVL AppHash（CheckTx/PrepareProposal/ProcessProposal/Simulate 的分支缓存写回均被源码证实不会合并进 `app.cms`）。`NewAccount`/`SetAccount` 无空地址校验、加上块钩子直写 `finalizeState` 不做子缓存回滚，是这一空地址脏记录能够进入区块状态根哈希的代码层条件。
+   - **定性结论**：**已确认根因属于某类非交易上下文（FinalizeBlock 块级钩子 `TxIndex=-1` 直写 `finalizeState`）创建账户路径（附源码证据），单节点差异触发条件未完全确定（疑似 SDK v0.55.2 在该边界下的缓存上下文隔离问题）。**
+     - 有源码依据的重点怀疑方向（属推测而非定案）：本链 `app/app.go:190` 显式启用了 `baseapp.SetOptimisticExecution()`（乐观执行 OE，在 `options.go:121–124` 绑定执行函数为 `app.internalFinalizeBlock`）。OE 在 `ProcessProposal` ACCEPT 且高度大于 `initialHeight` 时通过 `app.optimisticExec.Execute(req)`（`baseapp/abci.go:622–626`）在**后台 goroutine** 提前执行 `internalFinalizeBlock`（`baseapp/oe/optimistic_execution.go:106–118`），其内部 `preBlock`/`beginBlock`/`endBlock` 与普通 `FinalizeBlock` 共用同一个 `stateManager` 中的 `execModeFinalize` 状态对象（`State.ctx` 通过 `finalizeState.SetContext` 加锁覆盖更新，`baseapp/state/state.go:35–39`，但各钩子函数内部又各自调用 `stateManager.GetState(...).Context()` 重新读取当前上下文，`baseapp/baseapp.go:657、687、752`），而 `internalFinalizeBlock` 对 abort 的响应只在 `beginBlock` 之后（`abci.go:878`）和 `endBlock` 之后（`abci.go:934`）及逐笔交易循环间检查，**块钩子内部的 KV 写入过程本身不响应取消、也不包独立子缓存**。在系统资源耗尽导致共识轮次超时、提案/ProcessProposal 多轮重试的窗口内，不同节点触发或中止 OE 的时机不同，块钩子读到哪个共享 `ctx`/`finalizeState` 对象以及部分状态写入如何交错的时序天然是节点本地的。压测当天也恰是本链首次在高压下大规模并发使用 `--unordered` 交易（`app/app.go:249` 开启 `WithUnorderedTransactions(true)`），`auth.PreBlock` 的 `RemoveExpiredUnorderedNonces` 与无序 nonce Ante 校验也在这一时间窗口内高频并发运行——但仅凭现有离线字节无法证明具体是哪一个模块钩子执行了这次空地址写入。
+
+5. **复盘价值：同区块、同交易结果但 AppHash 不同 → BFT 主动拒绝共识并停链**
+
+   这次事件完整演示了区块链最核心的一条安全防线：**共识不是"交易列表一致就结束"，而是"最终状态机根哈希（AppHash）一致才提交"**。
+
+   - 4 个节点收到的第 1913 个区块哈希完全相同（`130CF90F...`），其中 4 笔交易逐笔执行结果（`code`、`gas_used`、事件、日志）也完全相同；如果只看 `txs_results`，很容易误判"节点执行结果一致"。
+   - 但 `AppHash` 是对整个多模块 KV Merkle 树（含交易外块钩子写入）的承诺：node0/node2 的第 1913 状态根为 `9DC5138C...`，node3 为 `FFB0882E...`。于是下一高度 1914 的区块头里 `Block.Header.AppHash` 出现两个版本，各验证者在 `prevote` 阶段校验报错 `wrong Block.Header.AppHash` 并 `prevote nil`。
+   - 结果没有任何一个冲突区块在第 1914 高度凑齐 `>2/3` 预提交，**链宁可停住出块也绝不产生分叉、绝不提交两个互相冲突的账本状态**。这与 M2「停 2 节点（>1/3 离线）主动停链」是同一安全哲学的另一侧面：BFT 不仅防恶意节点分叉，也防状态机非确定性造成的静默账本分叉（通过拒绝共识暴露问题）。而 `x/orderbook` 业务状态本身在 node0 与 node3 之间逐字节一致，总供应量与托管不变量也未被破坏，说明分歧源位于 `x/auth` 账户状态边界。
+
+6. **规避与后续工程建议**（本次仅做只读调查与报告修订，未改动以下链配置/代码）
+
+   - **压测避免使用 `--unordered`**：后续吞吐与容错压测优先使用常规有序交易（通过每线程绑定独立账户或客户端串行分配 sequence 的方式规避 `sequence mismatch`），减少 `UnorderedNonces` 键值写入与 `auth.PreBlock` 清理叠加带来的边界压力；必须保持温和、受控的发送速率，并继续启用压测脚本的 `--commit-min-free-mb` 剩余提交内存底线自动停发保护。
+   - **公开测试网 / 主网评估禁用无序交易或升级 SDK 补丁版本**：`AccountKeeper` 已提供官方选项 `authkeeper.WithUnorderedTransactions(false)`（定义在 `x/auth/keeper/keeper.go:115–122`，设 `ak.enableUnorderedTxs = false`，使 `sigverify.go:116` 处直接拒绝 `--unordered` 交易）。上线前应评估关闭 unordered，或升级到已修复相关边界问题的 Cosmos SDK 补丁版本，并查阅官方 changelog/known-issues 中关于无序 nonce、随机账户编号（`GenerateID`）与 OE 的缺陷修复记录。
+   - **评估 OE 隔离影响并加固块钩子测试**：建议在独立的实验环境里做 A/B 对照（对比关闭 `SetOptimisticExecution()` 与否在同等压力下的表现，验证是否与 OE 后台执行/状态上下文共享相关）；对启用 `WithUnorderedTransactions` + `SetOptimisticExecution` 的组合补充多节点随机故障注入测试（断言每块 4 节点 AppHash 一致）。此外，SDK 的 `NewAccount` / `SetAddress` 对空地址缺少防御性校验本身值得向上游社区反馈 issue（附本报告精确哈希反推与调用链证据）。
 
 ### 5.4 恢复过程（不改 Go 代码、不改创世、不重置账户余额）
 
@@ -188,7 +283,7 @@ python -u scripts/bench_orderbook.py \
    ```json
    {"height": "1913", "round": 0, "step": 0, "signature": "", "signbytes": ""}
    ```
-   该设置不会导致双签：第 1913 块已经全网提交（链不会再对 1913 块投票），而第 1914 块从未提交（不存在已被 1914 共识确认的不同区块）。同时将 node3 的 `data/` 下状态与区块库目录（`application.db`、`blockstore.db`、`state.db`、`tx_index.db`、`evidence.db`、`snapshots`）离线复制自状态健康的 node0（`node3` 自身的 `config/node_key.json`、`config/priv_validator_key.json` 与创世配置均未改动），清除 node3 被污染的第 1913 状态机。
+   该设置不会导致双签：第 1913 块已经全网提交（链不会再对 1913 块投票），而第 1914 块从未提交（不存在已被 1914 共识确认的不同区块）。同时将 node3 的 `data/` 下状态与区块库目录（`application.db`、`blockstore.db`、`state.db`、`tx_index.db`、`evidence.db`、`snapshots`）离线复制自状态健康的 node0（`node3` 自身的 `config/node_key.json`、`config/priv_validator_key.json` 与创世配置均未改动），用 node0 干净一致的第 1913 状态替换 node3 发生 AppHash 分歧的第 1913 状态机。
 4. **启动与一致性复核**：`./scripts/start-4nodes.sh` 拉起全部 4 个节点，链立即从第 1914 块按约 2 秒间隔恢复出块。验证结果：
 
    - 4 个 RPC `/status` 高度同步增长、`catching_up=false`，`net_info` 显示 **4 节点 `n_peers` 均为 3**。

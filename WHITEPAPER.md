@@ -173,7 +173,7 @@ CometBFT BFT 即时最终性（>2/3 投票权预提交即确认）。初始 4 �
 ### C.3 过载边界实测（如实记录失败预试）
 
 - 另一次激进预试采用 **8 线程、目标 40 tx/s**（设定 10 s）：提交循环被拖到 **32.28 s**，88 次尝试中仅 16 笔 CheckTx 通过、72 笔失败/超时；链在高度 **1913** 停链超过 60 秒。
-- 日志与离线导出取证：node1 写共识 WAL 报 Windows `Insufficient system resources exist to complete the requested service` 触发 `CONSENSUS FAILURE`（状态机停在 1912）；node3 在高度 1913 的 `auth` 存储多出一条空地址 `BaseAccount`（在非交易上下文 `TxIndex=-1` 生成 `account_number`），导致与 node0/node2 的同区块执行结果 AppHash 不同，四节点在第 1914 块因 AppHash 不一致互投 nil 而停住（BFT 优先保安全不分叉）。
+- 日志与离线导出取证：node1 写共识 WAL 报 Windows `Insufficient system resources exist to complete the requested service` 触发 `CONSENSUS FAILURE`（状态机停在 1912）；node3 在高度 1913 的 `auth` 存储多出一条空地址 `BaseAccount`（`account_number` 可由 `GenerateID` 在 `height=1913, header.AppHash=上一提交根哈希, TxIndex=-1, address=空` 精确反推）。后续纯只读静态源码调查确认：这是 `NewAccount`/`SetAccount` 代码路径的确定性写入（非随机损坏，`NewAccount`/`SetAddress` 均无空地址校验），且该写入不反映在 `txs_results` 却进入已提交 AppHash，符合 `FinalizeBlock` 的 `PreBlock`/`BeginBlock`/`EndBlock`（`TxIndex=-1`）直写 `finalizeState` 并入 `app.cms` 的块钩子特征；`x/orderbook` 代码从未调用 `NewAccount`/`SetAccount`（grep 为 0）且其导出状态各节点一致。单节点差异触发条件未完全确定（疑似 SDK v0.55.2 在该边界下的缓存上下文隔离问题，本链还启用了 `SetOptimisticExecution()`）。详细源码文件行号证据、复盘与规避建议（压测避免 `--unordered`、保持温和速率、测试网评估 `WithUnorderedTransactions(false)` 或升级 SDK）见 `PERFORMANCE-REPORT.md` 第 5.3 节。
 - 按未提交高度标准流程恢复：备份现场 DB 后清理未提交高度 `cs.wal`、将验证者签名游标回置到最后已提交高度 1913、以无分歧 node0 的离线数据目录恢复 node3，4 节点恢复后从 1914 正常出块，无分叉、供应量不变。
 
 ### C.4 压测后账本与索引核验
