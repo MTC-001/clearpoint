@@ -1,0 +1,19 @@
+# Build outputs and devnet data
+build/
+/.clearpointd/
+/data/
+*.exe
+
+# Node keys and local keyrings (never commit private keys)
+priv_validator_key.json
+node_key.json
+priv_validator_state.json
+keyring-test/
+keyring-file/
+**/keyring/
+
+# Logs, pid files and temp files
+*.log
+*.pid
+*.tmp
+__pycache__/
