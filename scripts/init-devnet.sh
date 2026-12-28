@@ -99,7 +99,7 @@ for ((i=0; i<N; i++)); do
     --keyring-dir "$KEYRING_DIR" \
     --moniker "node$i" \
     --ip 127.0.0.1 \
-    --p2p-port $((26656 + i*100)) \
+    --p2p-port $((26656 + i*2)) \
     --commission-rate 0.05 \
     --commission-max-rate 0.2 \
     --commission-max-change-rate 0.01 \
@@ -122,13 +122,18 @@ gentxs = doc["app_state"]["genutil"]["gen_txs"]
 assert len(gentxs) == expected, f"expected {expected} gentxs, got {len(gentxs)}"
 assert "mint" not in doc["app_state"], "x/mint found in genesis app_state"
 assert "crisis" not in doc["app_state"], "x/crisis found in genesis app_state"
+# 本地 devnet 为隔离测试纯 BFT 网络容错已关闭 slashing 罚没与离线监禁，公开测试网或主网严禁关闭该安全机制
 sl_p = doc["app_state"]["slashing"]["params"]
-assert float(sl_p["slash_fraction_double_sign"]) == 0.0, "double-sign slash must be 0 on devnet"
-assert float(sl_p["slash_fraction_downtime"]) == 0.0, "downtime slash must be 0 on devnet"
+for k in ("slash_fraction_double_sign", "slash_fraction_downtime", "min_signed_per_window"):
+    assert sl_p[k] == "0.000000000000000000", f"{k} must be 0 on devnet, got {sl_p[k]}"
 gov_p = doc["app_state"]["gov"]["params"]
 assert gov_p["burn_vote_quorum"] is False and gov_p["burn_proposal_deposit_prevote"] is False and gov_p["burn_vote_veto"] is False, "gov deposit burn flags must all be false"
 assert float(gov_p["proposal_cancel_ratio"]) == 0.0, "proposal cancel burn ratio must be 0"
+assert doc["app_state"]["staking"]["params"]["bond_denom"] == "uzl"
+assert doc["app_state"]["staking"]["params"]["unbonding_time"] == "300s"
 print(f"[init-devnet] verified gen_txs={len(gentxs)}, no mint/crisis, zero slashing & zero deposit-burn params")
+for k in ("slash_fraction_double_sign", "slash_fraction_downtime", "min_signed_per_window"):
+    print(f"[init-devnet] genesis slashing.params.{k} = {sl_p[k]}")
 PY
 
 for ((i=1; i<N; i++)); do
@@ -142,14 +147,14 @@ for ((i=0; i<N; i++)); do
 done
 
 for ((i=0; i<N; i++)); do
-  P2P_PORT=$((26656 + i*100))
-  RPC_PORT=$((26657 + i*100))
-  GRPC_PORT=$((9090 + i*100))
-  API_PORT=$((1317 + i*100))
+  P2P_PORT=$((26656 + i*2))
+  RPC_PORT=$((26657 + i*2))
+  GRPC_PORT=$((9090 + i))
+  API_PORT=$((1317 + i))
   PEERS=""
   for ((j=0; j<N; j++)); do
     if [[ "$i" != "$j" ]]; then
-      PEER="${NODE_IDS[$j]}@127.0.0.1:$((26656 + j*100))"
+      PEER="${NODE_IDS[$j]}@127.0.0.1:$((26656 + j*2))"
       PEERS="${PEERS:+$PEERS,}$PEER"
     fi
   done
@@ -188,8 +193,9 @@ for i in range(n):
     manifest["nodes"].append({
         "index": i,
         "home": h.as_posix(),
-        "p2p_port": 26656 + i * 100,
-        "rpc_port": 26657 + i * 100,
+        "p2p_port": 26656 + i * 2,
+        "rpc_port": 26657 + i * 2,
+        "grpc_port": 9090 + i,
     })
 (devnet / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY

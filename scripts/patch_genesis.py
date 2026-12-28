@@ -139,9 +139,11 @@ def cmd_balances(args):
     staking_params["bond_denom"] = UZL
     staking_params["unbonding_time"] = "300s"
     staking_params["max_validators"] = 10
+    # 本地 devnet 为隔离测试纯 BFT 网络容错已关闭 slashing 罚没与离线监禁，公开测试网或主网严禁关闭该安全机制
     slashing_params = app_state["slashing"]["params"]
     slashing_params["slash_fraction_double_sign"] = "0.000000000000000000"
     slashing_params["slash_fraction_downtime"] = "0.000000000000000000"
+    slashing_params["min_signed_per_window"] = "0.000000000000000000"
     if isinstance(staking_params.get("key_rotation_fee"), dict):
         staking_params["key_rotation_fee"]["denom"] = UZL
 
@@ -238,6 +240,8 @@ def cmd_node_config(args):
         ("rpc", "laddr", json.dumps(f"tcp://127.0.0.1:{args.rpc_port}")),
         ("p2p", "laddr", json.dumps(f"tcp://0.0.0.0:{args.p2p_port}")),
         ("p2p", "addr_book_strict", "false"),
+        # 4 local nodes all dial from 127.0.0.1; CometBFT otherwise rejects them as duplicate-IP conns
+        ("p2p", "allow_duplicate_ip", "true"),
         ("p2p", "persistent_peers", json.dumps(args.peers)),
         ("consensus", "timeout_commit", json.dumps("2s")),
     ])
@@ -251,6 +255,7 @@ def cmd_node_config(args):
         ("api", "enable", "true"),
         ("api", "address", json.dumps(f"tcp://127.0.0.1:{args.api_port}")),
         ("grpc", "address", json.dumps(f"127.0.0.1:{args.grpc_port}")),
+        ("grpc-web", "enable", "false"),
     ])
     patch_toml(home / "config" / "client.toml", [
         ("", "chain-id", json.dumps(args.chain_id)),
