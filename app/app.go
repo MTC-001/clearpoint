@@ -187,7 +187,6 @@ func NewClearPointApp(
 	std.RegisterLegacyAminoCodec(legacyAmino)
 	std.RegisterInterfaces(interfaceRegistry)
 
-	baseAppOptions = append(baseAppOptions, baseapp.SetOptimisticExecution())
 	bApp := baseapp.NewBaseApp(appName, logger, db, txConfig.TxDecoder(), baseAppOptions...)
 	bApp.SetVersion(version.Version)
 	bApp.SetInterfaceRegistry(interfaceRegistry)
@@ -246,7 +245,7 @@ func NewClearPointApp(
 		authcodec.NewBech32Codec(bech32AccPrefix),
 		bech32AccPrefix,
 		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
-		authkeeper.WithUnorderedTransactions(true),
+		authkeeper.WithUnorderedTransactions(false),
 	)
 
 	app.BankKeeper = bankkeeper.NewBaseKeeper(

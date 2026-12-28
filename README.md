@@ -75,6 +75,7 @@
 - 4 个创世验证者各质押 `10^14 uzl`（1 亿 ZL），各占 25% 投票权，满足 `n = 4 = 3f + 1`（可容忍 `f = 1` 个拜占庭/离线节点）。
 - **停 1 节点（剩 75% > 2/3）**：网络继续出块并成交；**停 2 节点（剩 50%，离线 > 1/3）**：网络在 15 秒观测窗口内高度与区块哈希完全停滞在 `H_stop`，**停链而不分叉**；恢复两节点后自动追块、4 节点账本与区块哈希重新完全一致。
 - 所有节点重启复用原 `--home`，不做 `unsafe-reset-all` 或重新 init，保证账本连续性。
+- **确定性配置加固（M5 结项状态）**：`app/app.go` 已移除 `SetOptimisticExecution()`（关闭乐观执行 OE，消除后台提前执行区块与块钩子共享上下文的并发交错边界），并将 AccountKeeper 设为 `authkeeper.WithUnorderedTransactions(false)`（关闭无序交易，严格按账户 `sequence` 执行）。因此当前链客户端发单使用常规有序 `sequence`（压测脚本默认以 `--offline` 本地维护序号 + 每线程独立账户发送，不带 `--unordered`）。
 
 #### ④ 链上治理接入新平台与参数管理
 
@@ -137,7 +138,7 @@ clearpoint/
 │   ├── stop-all-4nodes.sh         # 按 PID 精准停止全部 4 节点
 │   ├── devnet_proc.py             # 以 Windows 分离进程启动节点并记录真实 Windows PID
 │   ├── verify_indexer.py          # M4 独立交叉校验脚本（只读 RPC + psql + CLI，不调 Java 代码）
-│   ├── bench_orderbook.py         # M5 受控压测脚本（限速/限线程、unordered 交易、提交内存安全底线）
+│   ├── bench_orderbook.py         # M5 压测/回归脚本（默认常规有序 sequence、每线程独立账户、限速限线程与提交内存底线）
 │   └── proposals/                 # G1 真实治理提案 JSON 模板（无私钥）
 ├── SPEC/SPEC-02-orderbook.md      # 订单簿实现契约（键布局、错误码、T-01~T-30 规格）
 ├── WHITEPAPER.md                  # 白皮书 v0.2.1（含附录 C 的 M5 实测记录）
@@ -253,7 +254,7 @@ python scripts/verify_indexer.py compare-orderbook GAME_ZL
 
 # M5 受控压测（默认会先给 6 个压测账户注资；复用已注资账户可加 --no-prefund）
 python -u scripts/bench_orderbook.py --duration 75 --threads 4 --rate 5 \
-  --timeout-duration 20s --commit-min-free-mb 180 --out build/m5-bench-result.json
+  --commit-min-free-mb 180 --out build/m5-bench-result.json
 ```
 
 ### 4.5 REST 与页面接口一览（端口 18081）
@@ -280,7 +281,7 @@ python -u scripts/bench_orderbook.py --duration 75 --threads 4 --rate 5 \
   ./build/clearpointd.exe query orderbook orderbook GAME_ZL --node tcp://127.0.0.1:26657 --output json
   ./build/clearpointd.exe query orderbook check-invariants --node tcp://127.0.0.1:26657 --output json
   ```
-  提示：SDK v0.55 默认 `sync` 广播返回 `height=0` 仅表示 CheckTx 通过，需用 `query tx <txhash>` 查 DeliverTx `code`；同一账户并发发单可像压测脚本那样加 `--unordered --timeout-duration 30s` 避免 sequence 竞争。
+  提示：SDK v0.55 默认 `sync` 广播返回 `height=0` 仅表示 CheckTx 通过，需用 `query tx <txhash>` 查 DeliverTx `code`。本链加固后已关闭无序交易（带 `--unordered` 会被拒绝，返回 `code=37`）；同一账户连续发单建议像压测脚本那样用 `--offline --account-number <n> --sequence <s>` 本地维护严格递增序号（或不同线程分别使用各自独立账户），避免同序号并发冲突。
 - 治理提案 JSON 实例（不含私钥，可直接 `tx gov submit-proposal <file>` 提交）：`scripts/proposals/g1-proposal-1-onboard-uasset04.json`（新平台接入 + 划拨 `uasset04`）、`scripts/proposals/g1-proposal-2-update-order-fee.json`（改挂单费参数）。devnet 治理参数 `voting_period=120s`、`quorum=0.334`——单验证者只有 25% 投票权，须至少 **2 个**验证者账户投 `yes` 才能达到法定人数。
 
 ---
@@ -334,7 +335,8 @@ python -u scripts/bench_orderbook.py --duration 75 --threads 4 --rate 5 \
    - **现象 A（M4）**：物理内存还有 6 GB 空闲，但因 pagefile=0，Commit Limit 等于物理内存，WSL2/Docker 启动后剩余提交额度仅约 150 MB，导致链节点 Go 运行时 OOM、JVM 报 `G1 virtual space` 申请 264 MB 失败或“页面文件太小”。
    - **处理**：限制 WSL2 内存（用户目录 `.wslconfig` 设 `memory=1GB`）；Maven 与 Java 服务改用 `-XX:+UseSerialGC` 并收紧堆/元空间/代码缓存（如 `-Xmx128m -XX:MaxMetaspaceSize=128m`），测试用 `-DforkCount=0` 单 JVM 跑；不杀用户 IDE 或其他非项目进程来腾内存；跑 headless Edge 时用独立临时 `--user-data-dir` 并在结束后按 `Name='msedge.exe'` + profile 路径精确清理进程树（排除 PowerShell 查询自身匹配自己的坑）。
    - **现象 B（M5 压测过载与非确定性停链案例）**：用 8 线程、目标 40 tx/s 并发 spawn `clearpointd` CLI 做激进预试，系统资源耗尽导致 node1 写共识 WAL 报 `Insufficient system resources` 触发 `CONSENSUS FAILURE`（停在 1912）；同时 node3 在第 1913 高度的 `auth` 存储多出一条空地址 `BaseAccount`（`account_number=18262410611666325525` 可被 `GenerateID` 在 `height=1913, header.AppHash=1912后提交根, TxIndex=-1, address=空` 精确反推，说明是经 `NewAccount` 路径的确定性代码写入而非随机损坏），导致与 node0/2 **同区块哈希、同 `txs_results`（gas/事件逐字节一致）却 AppHash 不同**，第 1914 块头 `app_hash` 随之分歧、验证者报 `wrong Block.Header.AppHash` 互投 nil，链安全停住而不分叉。纯只读源码调查（详见 `PERFORMANCE-REPORT.md` 5.3 节）证明 `x/orderbook` 从未调用 `NewAccount`/`SetAccount`（grep 为 0），写入属于 `FinalizeBlock` 块级钩子（`PreBlock`/`BeginBlock`/`EndBlock` 默认 `TxIndex=-1`）直写 `finalizeState` 并入 `app.cms` 且不进 `txs_results` 的特征；`NewAccount`/`SetAddress` 均无空地址校验，CheckTx/Prepare/Process 的 Ante 缓存分支虽然成功时也执行 `msCache.Write()` 但不会写回 `app.cms`。单节点差异触发条件未完全确定（疑似 SDK v0.55.2 在该边界下的缓存上下文隔离问题，本链 `app.go:190` 还启用了 `SetOptimisticExecution()`），规避建议为压测避免 `--unordered`、保持温和速率、测试网评估 `WithUnorderedTransactions(false)` 或升级 SDK。随后重启又因各节点 `priv_validator_state` 记到未提交的第 1914 高度第 15 轮而触发防双签 `round regression`（这是 CometBFT 正确的保护行为）。
-   - **恢复与防范**：备份现场 DB 后清理未提交高度 `cs.wal`、签名游标回置到最后已提交高度 1913（无已提交 1914 区块，不会双签），用无分歧 node0 的离线数据目录恢复分歧的 node3（保留各自密钥），链从 1914 立即恢复 4 节点同步出块且无分叉。正式压测改用 4 线程限速 5 tx/s 并加 ctypes 实时剩余提交内存底线监控（<180 MB 自动停发），75 秒 0 过载跑完。未提交的提案/压测探索还验证了 SDK v0.55 `--broadcast-mode` 只支持 `sync|async`（无 `block`），并发同账户交易用 `--unordered --timeout-duration` 可消除 sequence 竞争。
+   - **最终加固闭环**：按结项要求已在 `app/app.go` 正式移除 `SetOptimisticExecution()` 并将 `WithUnorderedTransactions` 设为 `false`，4 节点在原 home 数据上换同一新二进制续跑（链实测拒绝 `--unordered`），随后跑了 30 秒常规有序回归（144/144 笔上链成功、79 笔成交、21 次共同高度 AppHash 采样与事后多高度抽查全部一致、`check-invariants` 通过、Java 追平且 `full-check` 354==354 通过），把这次非确定性隐患在本地链上闭环消除（详见 `PERFORMANCE-REPORT.md` 第 8 节与白皮书附录 C.5）。
+   - **恢复与防范**：备份现场 DB 后清理未提交高度 `cs.wal`、签名游标回置到最后已提交高度 1913（无已提交 1914 区块，不会双签），用无分歧 node0 的离线数据目录恢复分歧的 node3（保留各自密钥），链从 1914 立即恢复 4 节点同步出块且无分叉。正式压测改用 4 线程限速 5 tx/s 并加 ctypes 实时剩余提交内存底线监控（<180 MB 自动停发），75 秒 0 过载跑完。压测探索还验证了 SDK v0.55 `--broadcast-mode` 只支持 `sync|async`（无 `block`）；有序并发同账户发单可通过本地显式递增 `sequence` 消除竞争（无序交易 `--unordered` 虽能绕过序号竞争但会引入额外状态边界，故本链最终加固已将其关闭）。
 
 ---
 

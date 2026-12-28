@@ -365,3 +365,86 @@ python scripts/verify_indexer.py compare-orderbook ASSET04_ZL
 ```
 
 安全红线建议：在本机（16GB 物理内存且分页文件为 0）不要直接以高于 4–6 个线程的无保护方式猛发 CLI 压测；脚本默认保留 `--threads` 上限 8 与 `--commit-min-free-mb 180` 自动停发保护。
+
+---
+
+## 8. 加固后回归记录（关闭 OE 与无序交易）
+
+为提升共识执行的确定性与节点稳定性，按结项要求对本链做了两项确定性配置加固，并在原链数据上完成回归验证：
+
+### 8.1 加固内容与压测脚本配套调整
+
+- `app/app.go`：
+  - 删除 `baseAppOptions = append(baseAppOptions, baseapp.SetOptimisticExecution())`——**关闭乐观执行 OE**（消除后台 goroutine 提前执行区块与 `finalizeBlockState` 共享上下文并发交错的边界来源）。
+  - AccountKeeper 构造参数改为 `authkeeper.WithUnorderedTransactions(false)`——**关闭无序交易**（严格按账户 `sequence` 防重放执行，杜绝无序 nonce 存储与 `auth.PreBlock` 清理叠加的非交易上下文并发压力）。
+- `scripts/bench_orderbook.py` 同步改造：
+  - 默认改为**常规有序模式**：不再默认附加 `--unordered` / `--timeout-duration`；下单与注资均通过 `--offline --account-number <n> --sequence <s>` 本地离线签名广播，每个 worker 线程固定绑定一个独立测试账户（`bench-u0`…，账户数自动取 `max(--accounts, --threads)` 保证一线程一账户），只有 CheckTx 返回 `code=0` 才把该账户本地 `sequence` 加 1（序号不会跳号），遇到 `sequence` 类 CheckTx 拒绝时自动从链上重查序号自愈。
+  - `--unordered` 仅保留为显式 opt-in 参数（`--unordered`，默认 `False`），供旧版未加固二进制对照使用；本加固链上实测默认 `unordered_tx: false`。
+  - 监控循环新增按共同已提交高度 `min(h1..h4)-2` 拉取 4 个 RPC 的 `/block_results` `app_hash` 做四节点 AppHash 一致性采样并写入结果 JSON。
+
+### 8.2 重编译与原 home 数据目录换二进制重启
+
+1. 先精准停止 Java 服务与全部 4 个链节点（避免 Windows `clearpointd.exe` 文件锁），链数据与创世一律不动。
+2. 全量重编：本机无分页文件且另有用户 Java 进程占用内存，默认链接参数在 DWARF 符号生成阶段申请提交内存超过系统 Commit Limit（`VirtualAlloc ... errno=1455` 失败，旧 exe 未被覆盖）。改用严格串行 `go build -p 1` 并剥离调试符号后编译成功（`-s -w` 仅去除 DWARF/调试符号表，不改变任何代码逻辑，且 4 节点共用同一个二进制文件）：
+   ```bash
+   # 子进程环境 GOMAXPROCS=2 GOMEMLIMIT=512MiB CGO_ENABLED=0
+   go build -p 1 -trimpath -ldflags="-s -w" -o build/clearpointd.exe ./cmd/clearpointd
+   ```
+   二进制 SHA-256 由旧值 `7cf0125507a9be7586df3f46dc2d9ca99e6e3f258fffc64f7507cdc96cd1c785` 变为新值 `7ec2c5ac5aeba7ecdde2a3820c14c3c6c5c8f7a27b8e75168bb4021a552648bd`。
+   同时模块测试 `go test -p 1 -count=1 ./x/orderbook/...` 通过（`ok github.com/MTC-001/clearpoint/x/orderbook/keeper 15.562s`）。
+3. **原 `--home` 直接重启（不 init、不改创世、不清数据）**：`./scripts/start-4nodes.sh` 启动 4 个新二进制节点（PID：`node0=10452`、`node1=10360`、`node2=18468`、`node3=1468`），链从重启前记录高度 **2608** 直接继续出块（重启后首查高度即为 2617 并持续增长，`catching_up=false`、`n_peers=3`）。
+   - 共同高度 `Hc=2616`（重启后新二进制产出的区块）核对：4 节点 `block_id.hash` 全部一致为 `913C93A51A18E171A9930013C03B30CA39EEEF1E675891E08E0C7379A9DECBBF`，4 节点 `block_results.app_hash` 全部一致为 `wwxbsLLlJZa7aR582ky19sYTzNd+m4tYEWDlEmcUa9k=`。
+   - 配置生效实测：用 CLI 发送一笔带 `--unordered` 的下单，链在 CheckTx 直接拒绝返回 **`code=37, codespace=sdk, raw_log="unordered transactions are not enabled: feature not supported"`**（证明严格 sequence 模式已开启，不会再用无序交易）。
+
+### 8.3 30 秒温和常规有序回归实测
+
+执行命令（全程无 `--unordered`，目标速率 5 tx/s，在 5~10 tx/s 要求以内）：
+
+```bash
+python -u scripts/bench_orderbook.py --no-prefund --duration 30 --threads 4 --rate 5 \
+  --commit-min-free-mb 180 --out build/m5-hardening-regression.json
+```
+
+真实结果摘要：
+
+| 项目 | 实测数值 |
+| --- | --- |
+| 发送交易数 / CheckTx 成功 / 上链成功（DeliverTx `code=0`） | **144 / 144 / 144**（成功率 100%，sequence 错误 0、CheckTx 拒绝 0、超时 0） |
+| 撮合成交笔数（`order_matched`） | **79**（逐笔 `/tx` 统计 79，窗口 `/block_results` 统计 79，一致） |
+| 窗口高度与链上时间窗 | 高度 **2629 → 2644**（`ΔH = 15` 块），`chain_window_s = 34.000 s`；墙钟窗口 `33.611 s`（提交循环 `30.578 s`） |
+| 平均块间隔 | **2.267 s/块** |
+| 有效撮合吞吐（链上时间窗 / 墙钟） | **2.324 / 2.350 笔成交每秒** |
+| 交易吞吐（链上时间窗 / 墙钟） | **4.235 / 4.284 tx/s** |
+| 确认延迟（平均 / P50 / P95） | **2.2545 s / 2.2628 s / 3.3927 s**（min 0.8076 s / max 3.6894 s，样本 144） |
+| **压测期间 4 节点 AppHash 一致性** | **21 次共同高度采样全部相等（`all_equal_all_samples = true`）**，采样覆盖高度 2627 至 2641 |
+
+回归结束后的扩展核验：
+
+- **4 节点多高度区块哈希与 AppHash 全部一致**（覆盖回归窗口内及回归后最新区块）：
+
+| 共同高度 H | 4 节点 `block_id.hash` 一致 | 区块哈希 | 4 节点 `block_results.app_hash` 一致 | `app_hash`（base64） |
+| --- | --- | --- | --- | --- |
+| 2641 | True | `9A0EA1EF8577D6D7DA538F4D99D1E31BD900557467D328F5B9682085A68B2626` | True | `9NLwF8GDniZc0dUcC8+OxjUe3znPQ+5RElRCnmamlZA=` |
+| 2643 | True | `22753E8EC9D5209786C65E2F99A31A794BD6482E3C8E284317C7CB1A7E0CAEFC` | True | `PQjGRBjCbDqdwMTXjGuUuU+vk93y2U4i7MP5IDp+bAQ=` |
+| 2651 | True | `B1A1091E81560690FC9FD7BAB4AEB3B9D1DEB7DAE9F1CED8EBB0AF01BE2F6B9B` | True | `TKdGYkwSOdxDJseDSwU/3LX0m7/G+JCe1tBm1RfuPuU=` |
+
+- **出块与 peer**：4 个 RPC（26657/26659/26661/26663）3 秒高度同步从 `2651` 增至 `2652`，`catching_up=false`、`n_peers=3`；压测过载事件 `overload_events = []`。
+- **不变量与供应量**：4 节点 `check-invariants` 均返回 `{"ok":true,"detail":""}`；脚本 `post_checks` 断言 4 个 RPC 上 `uzl` 供应量精确为 `10^15`、10 个积分 denom 各为 `10^11` 且 4 个验证者全部 BONDED 未监禁全部通过。
+- **Java 索引器与独立交叉比对**：Java 服务以低内存参数自动追平，`trades` 行数从 `275` 增至 **`354`**（净增 `79`，精确等于本次新增成交 79 笔，`indexer_trades_delta_matches_chain_om: true`）；`python scripts/verify_indexer.py full-check` 再次通过：
+
+```text
+DB checkpoint last_height=2653, current chain height=2653, status API={'chain_id': 'clearpoint-dev-1', 'synced_height': 2653, 'chain_latest_height': 2653, 'lag_blocks': 0}
+Scanned chain heights 1..2653 in 2.54s: chain order_matched unique keys=354, failed-tx order_matched=0
+DB trades row count=354, distinct (tx_hash,event_index)=354
+set diff: only_in_chain=0, only_in_db=0
+PASS full-check: chain order_matched count == DB trades count == distinct keys, and G1 anchor exact (exec_price=10000, fill_qty=1500, maker_order_id=6, taker_order_id=7)
+```
+
+- **看盘网页当前实测 curl**：
+
+```text
+GET / -> HTTP 200, size=20478, content_type=text/html
+{"chain_id":"clearpoint-dev-1","synced_height":2654,"chain_latest_height":2654,"lag_blocks":0}
+```
+
+加固后链路在严格 sequence、关闭 OE 与关闭无序交易的确定性配置下运行稳定，4 节点账本与 AppHash 高度收敛。

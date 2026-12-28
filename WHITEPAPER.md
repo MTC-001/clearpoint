@@ -183,3 +183,14 @@ CometBFT BFT 即时最终性（>2/3 投票权预提交即确认）。初始 4 �
 - **索引一致性**：Java 索引器自动追平 `lag_blocks=0` 后，`trades` 行数从 34 增至 275（净增 **241**，精确等于压测新增成交数）；独立脚本 `verify_indexer.py full-check` 统计全链 `order_matched` 去重键 **275** 与 PG `trades` **275** 行完全一致（双向差集为 0），G1 第 493 块锚点成交（`exec_price=10000`、`fill_qty=1500`、`maker=6`、`taker=7`）保持不变；本地盘口与链 CLI 逐档一致。
 
 > 再次声明：本附录全部数据仅用于说明该本地开发原型在指定单机同机负载与客户端模型下的实测表现与安全边界，不构成公开测试网或主网的性能、容量或可靠性承诺。
+
+### C.5 加固后回归记录（关闭 OE 与无序交易）
+
+针对 C.3 暴露的确定性风险边界，项目已在 `app/app.go` 落地两项配置加固并实测回归（详细数据见 `PERFORMANCE-REPORT.md` 第 8 节）：
+
+- **配置变更**：① 移除 `baseAppOptions` 中的 `SetOptimisticExecution()`（关闭乐观执行 OE，不再后台提前执行区块）；② AccountKeeper 改为 `authkeeper.WithUnorderedTransactions(false)`（关闭无序交易，严格按账户 `sequence` 执行）。`scripts/bench_orderbook.py` 同步改为默认常规有序发单（`--offline` 本地维护 `account_number`/`sequence`、每线程独立账户、不加 `--unordered`），注资同样改为严格有序。
+- **原数据换二进制重启**：先停节点解除 Windows exe 锁后全量重编 `clearpointd.exe`（`CGO_ENABLED=0` 串行 `-p 1` 并去调试符号以适配本机 Commit Limit），4 节点在各自原 `--home` 目录启动，未改创世、未清数据，链从重启前高度 2608 续跑（重启后立即达 2617+ 并增长）。共同高度 `Hc=2616` 的 4 节点区块哈希与 `app_hash` 完全一致。实测发送 `--unordered` 交易被链拒绝（`code=37, codespace=sdk, raw_log="unordered transactions are not enabled: feature not supported"`）。
+- **30 秒温和常规有序回归**：4 线程、目标限速 5 tx/s（实测上链 4.235 tx/s / 链上时间窗秒）、30 秒持续发送且不带 `--unordered`：
+  - 发送 **144** 笔，上链成功 `code=0` **144** 笔（成功率 100%，sequence 冲突 0、失败 0、超时 0），产生 `order_matched` 成交 **79** 笔（`/tx` 与 `/block_results` 统计一致）；
+  - 压测期间 **21 次共同高度四节点 AppHash 采样全部相等**，回归结束后在高度 2641、2643、2651 抽查 4 节点区块哈希与 AppHash 亦全部一致；4 节点 `check-invariants` 均 `ok=true`，`uzl` 与 10 个积分供应量仍精确为 `10^15` 与各 `10^11`；
+  - Java 索引器自动追平（`lag_blocks=0`），`trades` 由 275 增至 **354**（净增 79 精确匹配新增成交数），`verify_indexer.py full-check` 全链 **354 == DB 354** 通过；看盘网页 `http://127.0.0.1:18081/` 实测 HTTP 200。

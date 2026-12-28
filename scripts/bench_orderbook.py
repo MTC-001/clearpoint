@@ -128,6 +128,9 @@ class Bench:
         self.stop_poller = threading.Event()
         self.stop_submit = threading.Event()
         self.commit_samples = []
+        self.acct_seq = {}
+        self.acct_num = {}
+        self.apphash_samples = []
         self.trades_count_before = None
         self.trades_count_after_indexer = None
 
@@ -255,14 +258,32 @@ class Bench:
         d = run_cli(["query", "bank", "balance", addr, denom, "--node", f"tcp://127.0.0.1:{self.args.rpc_port}", "--output", "json"])
         return int((d.get("balance") or {}).get("amount") or 0)
 
-    def place_one(self, name, side, price, qty, unordered=True):
+    def account_auth_info(self, addr):
+        d = run_cli(["query", "auth", "account", addr, "--node", f"tcp://127.0.0.1:{self.args.rpc_port}", "--output", "json"])
+        a = d.get("account") or {}
+        v = a.get("value") if isinstance(a.get("value"), dict) else a
+        return int(v.get("account_number", 0)), int(v.get("sequence", 0))
+
+    def init_ordered_sequences(self, names):
+        for n in names:
+            addr = self.addr_map[n]
+            an, seq = self.account_auth_info(addr)
+            self.acct_num[addr] = an
+            self.acct_seq[addr] = seq
+        print(f"[ordered] initialized on-chain account_number/sequence for {len(names)} bench accounts")
+
+    def place_one(self, name, side, price, qty):
+        addr = self.addr_map[name]
         args = ["tx", "orderbook", "place-order", "--market", self.args.market, "--side", side,
                 "--price", str(price), "--qty", str(qty), "--from", name,
                 "--keyring-backend", "test", "--keyring-dir", KEYRING_DIR,
                 "--chain-id", self.chain_id, "--node", f"tcp://127.0.0.1:{self.args.rpc_port}",
                 "--fees", self.args.fees, "--gas", str(self.args.gas), "--yes", "--output", "json"]
-        if unordered:
+        if self.args.unordered:
             args += ["--unordered", "--timeout-duration", self.args.timeout_duration]
+        else:
+            seq = self.acct_seq[addr]
+            args += ["--offline", "--account-number", str(self.acct_num[addr]), "--sequence", str(seq)]
         t0 = time.time()
         try:
             d = run_cli(args, timeout=25)
@@ -282,14 +303,26 @@ class Bench:
                 self.checktx_ok += 1
                 self.recent_outcomes.append(True)
                 self.pending[txhash] = t0
+                if not self.args.unordered:
+                    self.acct_seq[addr] += 1
                 item = txhash
             else:
                 self.checktx_fail += 1
                 self.recent_outcomes.append(False)
-                key = f"code={code}:{str(d.get('raw_log') or '')[:70]}"
+                raw_log = str(d.get('raw_log') or '')
+                key = f"code={code}:{raw_log[:70]}"
                 self.checktx_fail_codes[key] = self.checktx_fail_codes.get(key, 0) + 1
                 item = None
+                if not self.args.unordered and ("sequence" in raw_log or code == 32):
+                    need_resync = True
+                else:
+                    need_resync = False
             self.note_rate_pressure("checktx_fail")
+        if not self.args.unordered and 'need_resync' in locals() and need_resync:
+            try:
+                self.acct_seq[addr] = self.account_auth_info(addr)[1]
+            except Exception:
+                pass
         return item
 
     def prefund(self, names):
@@ -300,21 +333,41 @@ class Bench:
             addr = self.addr_map[n]
             tasks.append((faucet, addr, f"{self.args.prefund_uzl}uzl", "uzl"))
             tasks.append((inventory, addr, f"{self.args.prefund_base}{self.args.base_denom}", self.args.base_denom))
-        print(f"[prefund] sending {len(tasks)} funding transfers (uzl from faucet, {self.args.base_denom} from platform-inventory)...")
+        print(f"[prefund] sending {len(tasks)} funding transfers (uzl from faucet, {self.args.base_denom} from platform-inventory, strict ordered sequence)...")
         items = []
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            futs = []
-            for src, dst, coin, _ in tasks:
+        senders = [faucet, inventory]
+        sender_addr = {s: self.key_address(s) for s in senders}
+        sender_an, sender_seq = {}, {}
+        for s in senders:
+            an, sq = self.account_auth_info(sender_addr[s])
+            sender_an[s], sender_seq[s] = an, sq
+
+        def send_group(src):
+            group = [t for t in tasks if t[0] == src]
+            out_items = []
+            for _, dst, coin, _ in group:
                 args = ["tx", "bank", "send", src, dst, coin, "--keyring-backend", "test",
                         "--keyring-dir", KEYRING_DIR, "--chain-id", self.chain_id,
                         "--node", f"tcp://127.0.0.1:{self.args.rpc_port}",
-                        "--fees", "5000uzl", "--gas", "500000", "--yes", "--unordered",
-                        "--timeout-duration", "60s", "--output", "json"]
-                futs.append(ex.submit(run_cli, args, 30))
-            for f in futs:
-                d = f.result()
+                        "--fees", "5000uzl", "--gas", "500000", "--yes",
+                        "--offline", "--account-number", str(sender_an[src]),
+                        "--sequence", str(sender_seq[src]), "--output", "json"]
+                if self.args.unordered:
+                    args = ["tx", "bank", "send", src, dst, coin, "--keyring-backend", "test",
+                            "--keyring-dir", KEYRING_DIR, "--chain-id", self.chain_id,
+                            "--node", f"tcp://127.0.0.1:{self.args.rpc_port}",
+                            "--fees", "5000uzl", "--gas", "500000", "--yes",
+                            "--unordered", "--timeout-duration", "60s", "--output", "json"]
+                d = run_cli(args, 30)
                 assert int(d.get("code") or 0) == 0, f"prefund CheckTx failed: {d}"
-                items.append((d["txhash"], time.time()))
+                sender_seq[src] += 1
+                out_items.append((d["txhash"], time.time()))
+            return out_items
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            futs = [ex.submit(send_group, s) for s in senders]
+            for f in futs:
+                items.extend(f.result())
         with ThreadPoolExecutor(max_workers=6) as ex:
             results = list(ex.map(lambda it: self.wait_tx_confirm(it[0], timeout_s=40), items))
         for r in results:
@@ -336,6 +389,23 @@ class Bench:
             p = ports[i % len(ports)]
             try:
                 self.node_samples[p].append((time.time(), self.latest_height(p)))
+            except Exception:
+                pass
+            try:
+                hs = []
+                ok_h = True
+                for rp in ports:
+                    try:
+                        hs.append(self.latest_height(rp))
+                    except Exception:
+                        ok_h = False
+                if ok_h and hs:
+                    hc = min(hs) - 2
+                    ahs = []
+                    for rp in ports:
+                        r = http_json(f"http://127.0.0.1:{rp}/block_results?height={hc}", timeout=5)
+                        ahs.append(str(r["result"].get("app_hash")))
+                    self.apphash_samples.append({"height": hc, "all_equal": len(set(ahs)) == 1})
             except Exception:
                 pass
             try:
@@ -446,6 +516,8 @@ def main():
     ap.add_argument("--chain-id", default="clearpoint-dev-1")
     ap.add_argument("--out", default="build/m5-bench-result.json")
     ap.add_argument("--timeout-duration", default="20s")
+    ap.add_argument("--unordered", action="store_true", default=False,
+                    help="legacy opt-in only; hardened chain disables unordered txs, so default is ordered sequence mode")
     ap.add_argument("--commit-min-free-mb", type=float, default=180.0)
     ap.add_argument("--api-url", default="http://127.0.0.1:18081")
     ap.add_argument("--pg-container", default="clearpoint-indexer-postgres")
@@ -456,12 +528,14 @@ def main():
     h0 = b.latest_height()
     print(f"[preflight] node0 height={h0}, check-invariants={run_cli(['query', 'orderbook', 'check-invariants', '--node', b.rpc, '--output', 'json'])}")
 
-    names = [f"bench-u{i}" for i in range(args.accounts)]
+    num_accounts = max(args.accounts, args.threads)
+    names = [f"bench-u{i}" for i in range(num_accounts)]
     b.addr_map = {n: b.key_address(n) for n in names}
     print("[keys] bench accounts ready (names only, no private material read):", {n: b.addr_map[n] for n in names})
     mem_before = b.process_memory_snapshot()
 
     funding_balances = b.prefund(names) if args.prefund else {}
+    b.init_ordered_sequences(names)
     try:
         b.trades_count_before = b.trades_db_count()
     except Exception as ex:
@@ -494,8 +568,8 @@ def main():
             else:
                 price = mid - args.tick
             qty = args.min_qty * rnd.choice([1, 1, 1, 2, 2, 3])
-            name = names[(idx + rnd.randint(0, len(names) - 1)) % len(names)]
-            item = b.place_one(name, side, price, qty)
+            name = names[idx % len(names)] if not args.unordered else names[(idx + rnd.randint(0, len(names) - 1)) % len(names)]
+            b.place_one(name, side, price, qty)
             # confirmation handled by background HTTP poller threads via self.pending
 
     with ThreadPoolExecutor(max_workers=args.threads) as submit_pool:
@@ -567,9 +641,10 @@ def main():
         "config": {
             "duration_target_s": args.duration, "threads": args.threads, "target_rate_tx_per_s": args.rate,
             "market": args.market, "tick": args.tick, "min_qty": args.min_qty, "fees": args.fees, "gas": args.gas,
-            "broadcast_mode": "sync (CheckTx via CLI) + HTTP /tx polling", "unordered_tx": True,
+            "broadcast_mode": ("legacy sync --unordered" if args.unordered else "sync ordered (--offline account_number+sequence via CLI) + HTTP /tx polling"),
+            "unordered_tx": bool(args.unordered),
             "timeout_duration": args.timeout_duration, "commit_min_free_mb_floor": args.commit_min_free_mb,
-            "bench_account_names": names, "bench_accounts_count": args.accounts,
+            "bench_account_names": names, "bench_accounts_count": num_accounts,
             "prefund_uzl_each": args.prefund_uzl, "prefund_base_each": args.prefund_base,
         },
         "window": {
@@ -606,6 +681,11 @@ def main():
             "broadcast_cli_roundtrip_avg_s": round(statistics.fmean(b.broadcast_wall), 4) if b.broadcast_wall else 0,
         },
         "overload_events": b.overload_events,
+        "apphash_consistency_during_run": {
+            "samples": len(b.apphash_samples),
+            "all_equal_all_samples": all(x["all_equal"] for x in b.apphash_samples) and len(b.apphash_samples) > 0,
+            "heights_sampled": [x["height"] for x in b.apphash_samples[:5]] + (["..."] if len(b.apphash_samples) > 10 else []) + [x["height"] for x in b.apphash_samples[-5:]] if b.apphash_samples else [],
+        },
         "commit_free_memory_mb_samples": {
             "count": len(b.commit_samples),
             "initial": b.commit_samples[0] if b.commit_samples else None,
@@ -622,7 +702,7 @@ def main():
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     print("=== BENCH SUMMARY ===")
-    print(json.dumps({k: result[k] for k in ("window", "tx_metrics", "match_metrics", "throughput", "confirm_latency_s", "overload_events")}, indent=2, ensure_ascii=False))
+    print(json.dumps({k: result[k] for k in ("window", "tx_metrics", "match_metrics", "throughput", "confirm_latency_s", "overload_events", "apphash_consistency_during_run")}, indent=2, ensure_ascii=False))
     print(f"Saved full result JSON to {args.out}")
 
 
