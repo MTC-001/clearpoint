@@ -124,7 +124,12 @@ clearpoint/
 │   ├── .env                       # 本地数据库密码（已 gitignore，严禁提交）
 │   ├── mvnw / mvnw.cmd / .mvn/    # Maven Wrapper
 │   └── src/main/                  # Java 源码、V1__init.sql Flyway 迁移、application.yml、static/index.html 看盘页
+├── start-all.bat / stop-all.bat   # Windows 双击一键启动/停止入口（CRLF 批处理，转发到 scripts/*.sh）
 ├── scripts/                       # 运维、创世补丁、校验与压测脚本
+│   ├── start-all.sh               # 一键幂等启动全栈（4 节点链 + Docker PG + Java 服务；支持 --build / --reinit）
+│   ├── stop-all.sh                # 一键精准停止全栈（保留链数据与 PG 数据卷）
+│   ├── status-all.sh              # 一键打印三类组件健康状态
+│   ├── indexer_proc.py            # 按命令行精确识别/启动/停止 Java indexer（写真实 Windows PID）
 │   ├── init-devnet.sh             # 初始化 devnet（参数 N=1 或 4；支持 SKIP_BUILD=1；重建会重置 build/devnet 状态）
 │   ├── patch_genesis.py           # 创世补丁（supply 重算、10 个积分分配、slashing 参数、orderbook 初始 3 市场）
 │   ├── start-4nodes.sh            # 按 PID 文件与独立端口启动 4 节点或指定节点（复用原 --home，绝不重新 init）
@@ -147,6 +152,33 @@ clearpoint/
 
 > 环境：Windows Git Bash（脚本按本机 `.exe` 与 bash 兼容写法编写）+ Python 3 + Go + JDK 17+ + Maven 3.9+（或 `indexer/mvnw`）+ Docker Desktop。
 > MinGit 用户可先执行 `export PATH="/c/Users/86181/tools/mingit/cmd:$PATH"`。以下命令默认在项目根目录执行（另注明的除外）。
+
+### 4.0 一键启动 / 一键停止（最省事方式，推荐）
+
+脚本已把整个栈（4 节点链 → Docker PostgreSQL → Java 索引与看盘服务）串成幂等流程，无需手动分步执行：
+
+```bash
+# Git Bash：一键启动（如当前已有服务在运行，会自动复用而不重复启动）
+./scripts/start-all.sh
+
+# 一键查看所有组件健康状态（节点高度/peer、PG 健康、Java lag_blocks 与网页地址）
+./scripts/status-all.sh
+
+# 一键停止全部服务（保留链数据与 PostgreSQL 数据卷，绝不删除账本/索引数据）
+./scripts/stop-all.sh
+```
+
+Windows 资源管理器 / CMD 下也可以直接双击根目录的 **`start-all.bat`** 与 **`stop-all.bat`**（批处理以 CRLF 编写，内部定位 bash 并 `pushd` 到项目根目录调用对应 `.sh`，执行完停住窗口方便查看结果）。
+
+可选参数与内置安全细节：
+
+- `./scripts/start-all.sh --build`：强制先精准停止旧 Java 服务，跑 Maven 单测 + 打包（`package -DforkCount=0`，单测失败则不启动），再用低内存 SerialGC 参数启动新 jar。jar 不存在时首次启动也会自动构建。
+- `./scripts/start-all.sh --reinit`：**显式**重建 4 节点创世（会清空 `build/devnet` 链数据重置回创世分配，仅在你确实要重开新链时使用）。不加该参数时，检测到已有配置一律复用原 `--home` 续跑，绝不重新 `init`。
+- Docker Desktop 未运行时会自动拉起并等待引擎就绪；本地无 `postgres:16` 镜像时先尝试官方镜像、失败自动走镜像代理；`indexer/.env` 不存在时自动生成随机本地密码（已 gitignore）；自动识别已运行的 Java indexer 进程（按命令行含 `clearpoint-indexer.jar` 匹配，不误杀其他 Java 进程）并写入真实 Windows PID 到 `indexer/target/indexer.pid`。
+- 实测记录（2026-12-28 本机真实跑通）：
+  - 在线状态下重复执行 `start-all.sh`：4 节点 PID 与 Java PID 全部不变，无重复进程，PG 未重启。
+  - 执行 `stop-all.bat` 全停后核验：`clearpointd.exe` 残留 0、18081 端口关闭、PG 容器停止（卷保留）。随后 `start-all.bat` 从全停冷启动耗时 **32.5 秒**全部就绪（链高度从 2268 续跑、`trades` 275 行历史成交保留、Java 追平 `lag_blocks=0`），随后 `verify_indexer.py full-check` 全链 **275 == DB 275** 通过。
+  - `start-all.sh --build` 分支实测 `Tests run: 9, Failures: 0` + `BUILD SUCCESS` 并成功拉起新 Java 进程。
 
 ### 4.1 编译并运行 Go 单元测试
 
