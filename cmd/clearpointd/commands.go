@@ -30,7 +30,7 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	genutilcli "github.com/cosmos/cosmos-sdk/x/genutil/client/cli"
 
-	"github.com/zl-lab/clearpoint/app"
+	"github.com/MTC-001/clearpoint/app"
 )
 
 func initSDKConfig() {

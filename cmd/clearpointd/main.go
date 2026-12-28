@@ -6,7 +6,7 @@ import (
 
 	svrcmd "github.com/cosmos/cosmos-sdk/server/cmd"
 
-	"github.com/zl-lab/clearpoint/app"
+	"github.com/MTC-001/clearpoint/app"
 )
 
 func main() {

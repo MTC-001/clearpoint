@@ -1,4 +1,4 @@
-module github.com/zl-lab/clearpoint
+module github.com/MTC-001/clearpoint
 
 go 1.26.11
 

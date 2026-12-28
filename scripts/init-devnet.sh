@@ -23,8 +23,8 @@ if [[ "${SKIP_BUILD:-0}" != "1" || ! -f "$BIN" ]]; then
   echo "==> Building clearpointd"
   export CGO_ENABLED=0
   mkdir -p build
-  go build -trimpath \
-    -ldflags "-X github.com/cosmos/cosmos-sdk/version.Version=0.1.0-m1" \
+  go build -p 4 -trimpath \
+    -ldflags "-s -w -X github.com/cosmos/cosmos-sdk/version.Version=0.1.0-m1" \
     -o build/clearpointd.exe ./cmd/clearpointd
   BIN="./build/clearpointd.exe"
 fi

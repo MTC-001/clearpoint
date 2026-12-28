@@ -1,7 +1,7 @@
 # ClearPoint M1 验收报告：单机开发网起链与原生多资产发币验证
 
 - 里程碑：M1（单机 `clearpoint-dev-1`，1 验证者）
-- Go module：`github.com/zl-lab/clearpoint`
+- Go module：`github.com/MTC-001/clearpoint`（对应远程仓库 `https://github.com/MTC-001/clearpoint`）
 - 二进制：`build/clearpointd.exe`（仓库内为 Windows 构建产物；Linux 下构建为 `build/clearpointd`）
 - Bech32 账户前缀：`clear`（验证者 `clearval`、共识节点 `clearvalcons`）
 - 原生币：`uzl`（显示符号 `ZL`，`1 ZL = 10^6 uzl`，创世 `TotalSupply("uzl") = 10^15`）
@@ -52,8 +52,8 @@ Go modules 网络检查：
 编译命令（`scripts/init-devnet.sh` 默认自动执行）：
 
 ```bash
-CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-X github.com/cosmos/cosmos-sdk/version.Version=0.1.0-m1" \
+CGO_ENABLED=0 go build -p 4 -trimpath \
+  -ldflags "-s -w -X github.com/cosmos/cosmos-sdk/version.Version=0.1.0-m1" \
   -o build/clearpointd.exe ./cmd/clearpointd
 ```
 
