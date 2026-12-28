@@ -22,8 +22,9 @@ fi
 if [[ "${SKIP_BUILD:-0}" != "1" || ! -f "$BIN" ]]; then
   echo "==> Building clearpointd"
   export CGO_ENABLED=0
+  export GOGC="${GOGC:-20}"
   mkdir -p build
-  go build -p 4 -trimpath \
+  go build -p 2 -trimpath \
     -ldflags "-s -w -X github.com/cosmos/cosmos-sdk/version.Version=0.1.0-m1" \
     -o build/clearpointd.exe ./cmd/clearpointd
   BIN="./build/clearpointd.exe"
@@ -121,7 +122,13 @@ gentxs = doc["app_state"]["genutil"]["gen_txs"]
 assert len(gentxs) == expected, f"expected {expected} gentxs, got {len(gentxs)}"
 assert "mint" not in doc["app_state"], "x/mint found in genesis app_state"
 assert "crisis" not in doc["app_state"], "x/crisis found in genesis app_state"
-print(f"[init-devnet] verified gen_txs={len(gentxs)}, no mint/crisis in app_state")
+sl_p = doc["app_state"]["slashing"]["params"]
+assert float(sl_p["slash_fraction_double_sign"]) == 0.0, "double-sign slash must be 0 on devnet"
+assert float(sl_p["slash_fraction_downtime"]) == 0.0, "downtime slash must be 0 on devnet"
+gov_p = doc["app_state"]["gov"]["params"]
+assert gov_p["burn_vote_quorum"] is False and gov_p["burn_proposal_deposit_prevote"] is False and gov_p["burn_vote_veto"] is False, "gov deposit burn flags must all be false"
+assert float(gov_p["proposal_cancel_ratio"]) == 0.0, "proposal cancel burn ratio must be 0"
+print(f"[init-devnet] verified gen_txs={len(gentxs)}, no mint/crisis, zero slashing & zero deposit-burn params")
 PY
 
 for ((i=1; i<N; i++)); do

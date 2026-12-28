@@ -139,6 +139,9 @@ def cmd_balances(args):
     staking_params["bond_denom"] = UZL
     staking_params["unbonding_time"] = "300s"
     staking_params["max_validators"] = 10
+    slashing_params = app_state["slashing"]["params"]
+    slashing_params["slash_fraction_double_sign"] = "0.000000000000000000"
+    slashing_params["slash_fraction_downtime"] = "0.000000000000000000"
     if isinstance(staking_params.get("key_rotation_fee"), dict):
         staking_params["key_rotation_fee"]["denom"] = UZL
 
@@ -149,6 +152,10 @@ def cmd_balances(args):
     gov_params["expedited_voting_period"] = "60s"
     gov_params["quorum"] = "0.334"
     gov_params["threshold"] = "0.5"
+    gov_params["burn_vote_quorum"] = False
+    gov_params["burn_proposal_deposit_prevote"] = False
+    gov_params["burn_vote_veto"] = False
+    gov_params["proposal_cancel_ratio"] = "0.000000000000000000"
 
     doc.setdefault("consensus", {}).setdefault("params", {}).setdefault("block", {})["max_gas"] = "100000000"
     assert supply.get(UZL) == TOTAL_UZL
