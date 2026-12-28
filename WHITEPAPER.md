@@ -143,3 +143,43 @@ CometBFT BFT 即时最终性（>2/3 投票权预提交即确认）。初始 4 �
 | `SPEC-02-orderbook.md` | §2、§8.1、§8.2 | 多市场 Proto/Go 结构、`MsgRegisterMarket`/`MsgPlaceOrder`/`MsgCancelOrder` 伪代码、注册 3 项校验、差额退还与分币种托管公式、Genesis 导入导出、错误码表、25+ 单测与 simulation |
 | `SPEC-03-consensus-and-faults.md` | §4、§8、§10 | 4 节点 gentx/genesis 生成、Compose 配置、杀节点矩阵、重启与导出重放步骤 |
 | `SPEC-04-java-indexer.md`（M4 前写） | §9、§10 | 多 `denom` 订阅端点、表结构唯一约束、幂等键与断点续传算法 |
+
+## 附录 C：本地开发网 M5 实测记录（非主网性能承诺）
+
+日期：2026-12-28｜链 ID：`clearpoint-dev-1`｜软件栈：Go（`go.mod` 声明 `go 1.26.11`）+ Cosmos SDK `v0.55.2` + CometBFT `v0.40.0`｜完整报告见根目录 `PERFORMANCE-REPORT.md` 与脚本 `scripts/bench_orderbook.py`。
+
+### C.1 硬件与同机负载约束（必须连同数字一起阅读）
+
+- **宿主机**：单机 Windows，16 GB 物理内存，**分页文件（pagefile）为 0**（系统 Commit Limit ≈ 物理内存 15.73 GiB，超过提交额度会发生系统资源分配失败）。
+- **同机负载**：4 个原生 `clearpointd.exe` 验证者进程（各 25% 投票权）+ Docker Desktop（WSL2 虚拟机限内存 1 GB）中的 `postgres:16` 索引数据库容器 + Java 21 Spring Boot 索引服务（SerialGC 低内存运行）全部跑在同一台机器上，共享 CPU、内存与磁盘 IO。
+- **链配置**：`timeout_commit = 2s`（实测窗口平均块间隔 2.244 s）；`max_new_orders_per_block = 2000`；devnet 关闭 slashing 罚没/离线监禁仅用于本地容错实验；当前经 G1 治理提案将 `order_place_fee_uzl` 由 1000 改为 2000。
+- **客户端瓶颈**：压测交易通过真实 `clearpointd` CLI 子进程签名并以 `sync` 模式广播（SDK v0.55 不支持 `block` 同步广播模式），4 线程并发时单笔 CLI 平均往返约 **0.716 s**（Windows 进程启动与 keyring 访问开销），因此本次数字反映的是**单机受控安全速率下的链上真实撮合吞吐，远低于链协议本身的撮合容量上限，不可外推为主网 TPS**。
+
+### C.2 正式受控压测结果（4 线程、限速 5 tx/s、持续 75 s）
+
+使用 6 个专用测试账户（`bench-u0`…`bench-u5`，各预注资 `3e12 uzl` 与 `5e9 ugame`），发送 `--unordered --timeout-duration 20s` 交叉限价单，HTTP `/tx` 确认 DeliverTx 结果：
+
+| 指标 | 实测结果 | 口径 |
+| --- | --- | --- |
+| 发送交易数 / 上链成功（`code=0`）数 | **365 / 365（成功率 100%）** | CheckTx 拒绝 0、DeliverTx 失败 0、确认超时 0 |
+| 撮合成交笔数（`order_matched` 事件数） | **241** | `/tx` 逐笔事件与窗口 `/block_results` 统计均为 241，完全一致 |
+| 链上时间窗口 | **80.800 s**（高度 **1946 → 1982**，36 块） | 区块 1982 头时间 `07:16:24.100Z` − 区块 1946 头时间 `07:15:03.300Z` |
+| 对照墙钟窗口 | **79.962 s**（纯提交循环 **75.375 s**） | 本地墙钟时间 |
+| 有效撮合吞吐（链上时间窗口径 / 墙钟口径） | **2.983 / 3.014 笔成交每秒** | `241 ÷ 80.8` / `241 ÷ 79.962` |
+| 交易吞吐量（链上时间窗口径 / 墙钟口径） | **4.517 / 4.565 tx/s** | `365 ÷ 80.8` / `365 ÷ 79.962` |
+| 确认延迟（本地提交至 `/tx` 确认 `code=0`） | **平均 2.1406 s，P50 2.1302 s，P95 3.2034 s**（min 0.5800 s / max 3.5296 s） | 样本数 365 |
+| 压测稳定性 | **0 次 RPC 超时、0 次自动降速、0 次过载事件** | 压测期间剩余提交内存最低 **2612.8 MB**（远高于 180 MB 安全底线） |
+
+### C.3 过载边界实测（如实记录失败预试）
+
+- 另一次激进预试采用 **8 线程、目标 40 tx/s**（设定 10 s）：提交循环被拖到 **32.28 s**，88 次尝试中仅 16 笔 CheckTx 通过、72 笔失败/超时；链在高度 **1913** 停链超过 60 秒。
+- 日志与离线导出取证：node1 写共识 WAL 报 Windows `Insufficient system resources exist to complete the requested service` 触发 `CONSENSUS FAILURE`（状态机停在 1912）；node3 在高度 1913 的 `auth` 存储多出一条空地址 `BaseAccount`（在非交易上下文 `TxIndex=-1` 生成 `account_number`），导致与 node0/node2 的同区块执行结果 AppHash 不同，四节点在第 1914 块因 AppHash 不一致互投 nil 而停住（BFT 优先保安全不分叉）。
+- 按未提交高度标准流程恢复：备份现场 DB 后清理未提交高度 `cs.wal`、将验证者签名游标回置到最后已提交高度 1913、以无分歧 node0 的离线数据目录恢复 node3，4 节点恢复后从 1914 正常出块，无分叉、供应量不变。
+
+### C.4 压测后账本与索引核验
+
+- **供应量守恒**：4 个 RPC 分别查询 `total-supply`，`uzl` 精确为 `10^15`（`1000000000000000`），10 个积分 `denom`（`ugame/umile/umall/uasset04…uasset10`）各自精确为 `10^11`（`100000000000`）。
+- **托管与状态不变量**：4 个节点 `check-invariants` 均返回 `ok=true`；4 个验证者全部 `BONDED`、未监禁、`tokens=100000000000000`；同一高度区块哈希 4 节点一致。
+- **索引一致性**：Java 索引器自动追平 `lag_blocks=0` 后，`trades` 行数从 34 增至 275（净增 **241**，精确等于压测新增成交数）；独立脚本 `verify_indexer.py full-check` 统计全链 `order_matched` 去重键 **275** 与 PG `trades` **275** 行完全一致（双向差集为 0），G1 第 493 块锚点成交（`exec_price=10000`、`fill_qty=1500`、`maker=6`、`taker=7`）保持不变；本地盘口与链 CLI 逐档一致。
+
+> 再次声明：本附录全部数据仅用于说明该本地开发原型在指定单机同机负载与客户端模型下的实测表现与安全边界，不构成公开测试网或主网的性能、容量或可靠性承诺。

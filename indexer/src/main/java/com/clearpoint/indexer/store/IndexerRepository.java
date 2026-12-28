@@ -202,6 +202,12 @@ public class IndexerRepository {
         return jdbc.queryForList(sql, chainId, address, address, limit);
     }
 
+    public List<String> findMarkets(String chainId) {
+        return jdbc.queryForList(
+                "SELECT market_id FROM orders WHERE chain_id = ? UNION SELECT market_id FROM trades WHERE chain_id = ? ORDER BY market_id",
+                String.class, chainId, chainId);
+    }
+
     public long countTrades(String chainId) {
         Long n = jdbc.query("SELECT COUNT(*) FROM trades WHERE chain_id = ?", rs -> rs.next() ? rs.getLong(1) : 0L, chainId);
         return n == null ? 0L : n;

@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>ClearPoint 清分链实时看盘台</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111a2e;
+    --panel-2: #162136;
+    --border: #22304a;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --green: #16c784;
+    --green-bg: rgba(22, 199, 132, 0.13);
+    --red: #ea3943;
+    --red-bg: rgba(234, 57, 67, 0.13);
+    --accent: #4f8cff;
+    --amber: #f0b90b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+  .mono { font-family: "JetBrains Mono", Consolas, "Courier New", monospace; font-variant-numeric: tabular-nums; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
+  .brand span { color: var(--accent); font-size: 12px; font-weight: 500; margin-left: 8px; }
+  .status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; color: var(--muted); }
+  .status-bar b { color: var(--text); font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel-2); font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .dot.green { background: var(--green); box-shadow: 0 0 8px rgba(22,199,132,.6); }
+  .dot.amber { background: var(--amber); box-shadow: 0 0 8px rgba(240,185,11,.5); }
+  .dot.red { background: var(--red); }
+  nav.tabs { display: flex; gap: 8px; padding: 12px 20px 0; flex-wrap: wrap; }
+  .tab {
+    padding: 8px 18px; border: 1px solid var(--border); border-bottom: none; border-radius: 8px 8px 0 0;
+    background: var(--panel); color: var(--muted); cursor: pointer; font-weight: 600; font-size: 13px;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--panel-2); color: var(--accent); border-color: #35548a; }
+  main { padding: 12px 20px 24px; max-width: 1600px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: 1.05fr 1.35fr; gap: 14px; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+  .card-head {
+    display: flex; justify-content: space-between; align-items: center; padding: 11px 14px;
+    background: var(--panel-2); border-bottom: 1px solid var(--border); font-weight: 600;
+  }
+  .card-head small { color: var(--muted); font-weight: 400; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: right; color: var(--muted); font-weight: 500; padding: 8px 12px; border-bottom: 1px solid var(--border); background: rgba(0,0,0,0.12); }
+  td { text-align: right; padding: 6px 12px; border-bottom: 1px solid rgba(34,48,74,0.45); }
+  th:first-child, td:first-child { text-align: left; }
+  .book-wrap { position: relative; }
+  .book-row { position: relative; height: 26px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; padding: 0 12px; }
+  .book-row > span { position: relative; z-index: 1; text-align: right; }
+  .book-row > span:first-child { text-align: left; font-weight: 600; }
+  .depth-bar { position: absolute; top: 1px; bottom: 1px; right: 0; border-radius: 3px 0 0 3px; z-index: 0; }
+  .depth-bar.ask { background: var(--red-bg); border-right: 2px solid var(--red); }
+  .depth-bar.bid { background: var(--green-bg); border-right: 2px solid var(--green); }
+  .book-cols { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 7px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
+  .book-cols span:not(:first-child) { text-align: right; }
+  .book-cols span:first-child { text-align: left; }
+  .mid-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; margin: 4px 0; background: rgba(79,140,255,0.07); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); flex-wrap: wrap; gap: 8px; }
+  .last-price { font-size: 16px; font-weight: 700; color: var(--accent); }
+  .text-green { color: var(--green); }
+  .text-red { color: var(--red); }
+  .text-muted { color: var(--muted); }
+  .trades-scroll { max-height: 480px; overflow-y: auto; }
+  tr.flash td { animation: flashBg 1.2s ease-out; }
+  @keyframes flashBg { from { background: rgba(79,140,255,0.22); } to { background: transparent; } }
+  .pill { padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .pill.buy { background: var(--green-bg); color: var(--green); }
+  .pill.sell { background: var(--red-bg); color: var(--red); }
+  .acct-form { display: flex; gap: 8px; padding: 12px; flex-wrap: wrap; align-items: center; }
+  input, select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 10px; font-size: 13px; outline: none;
+  }
+  input { flex: 1; min-width: 280px; }
+  input:focus, select:focus { border-color: var(--accent); }
+  button.btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 8px 16px; cursor: pointer; font-weight: 600; }
+  button.btn.ghost { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+  .acct-tables { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; padding: 0 12px 12px; }
+  @media (max-width: 1100px) { .acct-tables { grid-template-columns: 1fr; } }
+  .sub-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; max-height: 300px; overflow-y: auto; }
+  .sub-title { padding: 8px 10px; background: var(--panel-2); color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); position: sticky; top: 0; }
+  footer { color: var(--muted); text-align: center; padding: 4px 0 14px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">ClearPoint 清分链看盘台 <span>链上订单簿实时投影 · 只读</span></div>
+  <div class="status-bar mono">
+    <div>链 ID：<b id="st-chain">-</b></div>
+    <div>链最新高度：<b id="st-chain-h">-</b></div>
+    <div>索引高度：<b id="st-sync-h">-</b></div>
+    <div>延迟块数：<b id="st-lag">-</b></div>
+    <div class="badge"><i id="st-dot" class="dot amber"></i><span id="st-label">连接中</span></div>
+    <div style="font-size:12px">刷新：<span id="st-time">-</span></div>
+  </div>
+</header>
+
+<nav class="tabs" id="market-tabs"></nav>
+
+<main>
+  <div class="grid">
+    <section class="card">
+      <div class="card-head">
+        <span>盘口深度 · <span id="ob-market" class="mono" style="color:var(--accent)">GAME_ZL</span></span>
+        <small id="ob-summary" class="mono">买价从高到低 · 卖价从低到高</small>
+      </div>
+      <div class="book-cols"><span>价格 (price)</span><span>数量 (total_qty)</span><span>累计数量</span></div>
+      <div class="book-wrap" id="asks-book"></div>
+      <div class="mid-bar mono">
+        <div>最近成交价：<span id="last-price" class="last-price">-</span></div>
+        <div class="text-muted">买卖价差 (买一/卖一差)：<b id="spread" class="text-muted" style="color:var(--text)">-</b></div>
+      </div>
+      <div class="book-wrap" id="bids-book"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span>实时成交流 · <span id="tr-market" class="mono" style="color:var(--accent)">GAME_ZL</span></span>
+        <small class="mono" id="tr-count">最新 50 笔（新→旧）</small>
+      </div>
+      <div class="trades-scroll">
+        <table class="mono">
+          <thead>
+            <tr><th>区块高度</th><th>成交价格</th><th>成交数量</th><th>买方地址</th><th>卖方地址</th><th>Tx Hash</th></tr>
+          </thead>
+          <tbody id="trades-body"><tr><td colspan="6" class="text-muted" style="text-align:center">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <span>账户挂单与成交查询</span>
+      <small class="mono" id="acct-msg">输入 clear1... 地址查询（查询后随轮询自动刷新）</small>
+    </div>
+    <form class="acct-form" id="acct-form">
+      <input id="acct-input" class="mono" type="text" placeholder="输入 Bech32 地址，例如 clear1..." autocomplete="off" spellcheck="false">
+      <select id="acct-market" class="mono"><option value="">全部市场</option></select>
+      <button type="submit" class="btn">查询账户</button>
+      <button type="button" class="btn ghost" id="acct-clear">清空</button>
+    </form>
+    <div class="acct-tables">
+      <div class="sub-box">
+        <div class="sub-title">账户订单（<span id="acct-orders-count">0</span>）</div>
+        <table class="mono">
+          <thead><tr><th>市场</th><th>Order ID</th><th>方向</th><th>限价</th><th>原始量</th><th>剩余量</th><th>状态</th></tr></thead>
+          <tbody id="acct-orders-body"><tr><td colspan="7" class="text-muted" style="text-align:center">尚未查询</td></tr></tbody>
+        </table>
+      </div>
+      <div class="sub-box">
+        <div class="sub-title">账户成交（最近 <span id="acct-trades-count">0</span> 笔）</div>
+        <table class="mono">
+          <thead><tr><th>高度</th><th>市场</th><th>价格</th><th>数量</th><th>方向角色</th><th>Tx Hash</th></tr></thead>
+          <tbody id="acct-trades-body"><tr><td colspan="6" class="text-muted" style="text-align:center">尚未查询</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>数据全部来自本地 Java 索引器只读接口 · 前端不持有任何私钥、不广播任何交易 · 每 1.2 秒自动轮询</footer>
+
+<script>
+(function () {
+  'use strict';
+  const DEFAULT_MARKETS = ['GAME_ZL', 'MILE_ZL', 'MALL_ZL', 'ASSET04_ZL'];
+  const POLL_MS = 1200;
+  let activeMarket = 'GAME_ZL';
+  let marketList = DEFAULT_MARKETS.slice();
+  let pollCycle = 0;
+  let reqSeq = 0;
+  const seenTradeIds = new Set();
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function fmt(v) {
+    const s = String(v == null ? '0' : v);
+    const neg = s.startsWith('-');
+    const digits = neg ? s.slice(1) : s;
+    return (neg ? '-' : '') + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function shortAddr(a) {
+    const s = String(a || '');
+    return s.length > 16 ? s.slice(0, 10) + '…' + s.slice(-6) : s;
+  }
+
+  function shortHash(h) {
+    const s = String(h || '');
+    return s.length > 14 ? s.slice(0, 8) + '…' + s.slice(-4) : s;
+  }
+
+  async function getJson(path) {
+    const res = await fetch(path, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + path);
+    return res.json();
+  }
+
+  function renderTabs() {
+    $('market-tabs').innerHTML = marketList.map((m) =>
+      '<button type="button" class="tab mono' + (m === activeMarket ? ' active' : '') + '" data-m="' + esc(m) + '">' + esc(m) + '</button>'
+    ).join('');
+    $('acct-market').innerHTML = '<option value="">全部市场</option>' + marketList.map((m) =>
+      '<option value="' + esc(m) + '"' + ($('acct-market').value === m ? ' selected' : '') + '>' + esc(m) + '</option>'
+    ).join('');
+    $('ob-market').textContent = activeMarket;
+    $('tr-market').textContent = activeMarket;
+  }
+
+  $('market-tabs').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.tab');
+    if (!btn) return;
+    const m = btn.getAttribute('data-m');
+    if (m === activeMarket) return;
+    activeMarket = m;
+    seenTradeIds.clear();
+    $('trades-body').innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center">切换市场加载中…</td></tr>';
+    renderTabs();
+    poll();
+  });
+
+  function renderBookLevels(elId, levels, sideClass) {
+    let cum = 0n;
+    const rows = levels.map((lv) => {
+      const q = BigInt(lv.total_qty);
+      cum += q;
+      return { price: String(lv.price), qty: String(lv.total_qty), cum: cum };
+    });
+    const maxCum = rows.length ? rows[rows.length - 1].cum : 0n;
+    $(elId).innerHTML = rows.length ? rows.map((r) => {
+      const pct = maxCum > 0n ? Number((r.cum * 1000n) / maxCum) / 10 : 0;
+      const color = sideClass === 'bid' ? 'text-green' : 'text-red';
+      return '<div class="book-row mono">' +
+        '<div class="depth-bar ' + sideClass + '" style="width:' + pct + '%"></div>' +
+        '<span class="' + color + '">' + fmt(r.price) + '</span>' +
+        '<span>' + fmt(r.qty) + '</span>' +
+        '<span class="text-muted">' + fmt(r.cum) + '</span></div>';
+    }).join('') : '<div class="text-muted" style="text-align:center;padding:18px 0">暂无' + (sideClass === 'bid' ? '买盘' : '卖盘') + '挂单</div>';
+    return rows;
+  }
+
+  async function refreshMarketsIfNeeded() {
+    try {
+      const data = await getJson('/api/markets');
+      const fromDb = Array.isArray(data.markets) ? data.markets : [];
+      const merged = DEFAULT_MARKETS.slice();
+      fromDb.forEach((m) => { if (!merged.includes(m)) merged.push(m); });
+      const changed = merged.join(',') !== marketList.join(',');
+      marketList = merged;
+      if (changed) renderTabs();
+    } catch (e) { /* keep last known list */ }
+  }
+
+  async function refreshMarketPanels(mySeq) {
+    const m = encodeURIComponent(activeMarket);
+    const [ob, tr] = await Promise.all([
+      getJson('/api/markets/' + m + '/orderbook?depth=20'),
+      getJson('/api/markets/' + m + '/trades?limit=50&offset=0')
+    ]);
+    if (mySeq !== reqSeq) return;
+
+    const asks = (ob.asks || []).slice().sort((a, b) => (BigInt(a.price) < BigInt(b.price) ? -1 : BigInt(a.price) > BigInt(b.price) ? 1 : 0));
+    const bids = (ob.bids || []).slice().sort((a, b) => (BigInt(a.price) > BigInt(b.price) ? -1 : BigInt(a.price) < BigInt(b.price) ? 1 : 0));
+    const askRows = renderBookLevels('asks-book', asks, 'ask');
+    const bidRows = renderBookLevels('bids-book', bids, 'bid');
+
+    const trades = tr.trades || [];
+    const lastPrice = trades.length ? trades[0].exec_price : null;
+    $('last-price').textContent = lastPrice != null ? fmt(lastPrice) : '-';
+
+    let spreadText = '-';
+    if (askRows.length && bidRows.length) {
+      const bestAsk = BigInt(askRows[0].price);
+      const bestBid = BigInt(bidRows[0].price);
+      spreadText = fmt(bestAsk - bestBid) + '（买一 ' + fmt(bidRows[0].price) + ' / 卖一 ' + fmt(askRows[0].price) + '）';
+    }
+    $('spread').textContent = spreadText;
+    $('ob-summary').textContent = '买档 ' + bids.length + ' 档 · 卖档 ' + asks.length + ' 档';
+    $('tr-count').textContent = '显示 ' + trades.length + ' 笔（新→旧）';
+
+    if (!trades.length) {
+      $('trades-body').innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center">该市场暂无成交</td></tr>';
+    } else {
+      $('trades-body').innerHTML = trades.map((t) => {
+        const isNew = !seenTradeIds.has(t.id);
+        seenTradeIds.add(t.id);
+        return '<tr class="mono' + (isNew ? ' flash' : '') + '">' +
+          '<td>' + fmt(t.block_height) + '</td>' +
+          '<td style="color:var(--accent);font-weight:600">' + fmt(t.exec_price) + '</td>' +
+          '<td>' + fmt(t.fill_qty) + '</td>' +
+          '<td title="' + esc(t.buyer_owner) + '">' + esc(shortAddr(t.buyer_owner)) + '</td>' +
+          '<td title="' + esc(t.seller_owner) + '">' + esc(shortAddr(t.seller_owner)) + '</td>' +
+          '<td title="' + esc(t.tx_hash) + '" class="text-muted">' + esc(shortHash(t.tx_hash)) + '</td></tr>';
+      }).join('');
+    }
+  }
+
+  async function refreshAccount() {
+    const addr = $('acct-input').value.trim();
+    if (!addr) return;
+    if (!/^clear1[a-z0-9]{20,}$/.test(addr)) {
+      $('acct-msg').textContent = '地址格式不正确：应以 clear1 开头的 Bech32 字符串';
+      return;
+    }
+    const scope = $('acct-market').value;
+    const q = scope ? '?market_id=' + encodeURIComponent(scope) : '';
+    const [orders, trades] = await Promise.all([
+      getJson('/api/accounts/' + encodeURIComponent(addr) + '/orders' + q),
+      getJson('/api/accounts/' + encodeURIComponent(addr) + '/trades?limit=50')
+    ]);
+    $('acct-msg').textContent = '账户 ' + shortAddr(addr) + ' · 范围：' + (scope || '全部市场');
+    $('acct-orders-count').textContent = orders.count;
+    $('acct-trades-count').textContent = trades.count;
+
+    const os = orders.orders || [];
+    $('acct-orders-body').innerHTML = os.length ? os.map((o) => {
+      const sideCls = o.side === 'BUY' ? 'buy' : 'sell';
+      const stCls = (o.status === 'OPEN' || o.status === 'PARTIALLY_FILLED') ? 'text-green' : 'text-muted';
+      return '<tr><td>' + esc(o.market_id) + '</td><td>' + fmt(o.order_id) + '</td>' +
+        '<td><span class="pill ' + sideCls + '">' + esc(o.side) + '</span></td>' +
+        '<td>' + fmt(o.limit_price) + '</td><td>' + fmt(o.original_qty) + '</td><td>' + fmt(o.rem_qty) + '</td>' +
+        '<td class="' + stCls + '">' + esc(o.status) + '</td></tr>';
+    }).join('') : '<tr><td colspan="7" class="text-muted" style="text-align:center">该地址在此范围暂无订单</td></tr>';
+
+    const ts = trades.trades || [];
+    $('acct-trades-body').innerHTML = ts.length ? ts.map((t) => {
+      const isBuyer = t.buyer_owner === addr;
+      return '<tr><td>' + fmt(t.block_height) + '</td><td>' + esc(t.market_id) + '</td>' +
+        '<td>' + fmt(t.exec_price) + '</td><td>' + fmt(t.fill_qty) + '</td>' +
+        '<td class="' + (isBuyer ? 'text-green' : 'text-red') + '">' + (isBuyer ? '买方' : '卖方') + '</td>' +
+        '<td title="' + esc(t.tx_hash) + '" class="text-muted">' + esc(shortHash(t.tx_hash)) + '</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="text-muted" style="text-align:center">该地址暂无成交</td></tr>';
+  }
+
+  $('acct-form').addEventListener('submit', (ev) => { ev.preventDefault(); refreshAccount().catch((e) => { $('acct-msg').textContent = e.message; }); });
+  $('acct-clear').addEventListener('click', () => {
+    $('acct-input').value = '';
+    $('acct-orders-body').innerHTML = '<tr><td colspan="7" class="text-muted" style="text-align:center">尚未查询</td></tr>';
+    $('acct-trades-body').innerHTML = '<tr><td colspan="6" class="text-muted" style="text-align:center">尚未查询</td></tr>';
+    $('acct-orders-count').textContent = '0';
+    $('acct-trades-count').textContent = '0';
+    $('acct-msg').textContent = '输入 clear1... 地址查询（查询后随轮询自动刷新）';
+  });
+
+  async function refreshStatus() {
+    try {
+      const s = await getJson('/api/indexer/status');
+      $('st-chain').textContent = s.chain_id;
+      $('st-chain-h').textContent = fmt(s.chain_latest_height);
+      $('st-sync-h').textContent = fmt(s.synced_height);
+      $('st-lag').textContent = fmt(s.lag_blocks);
+      const ok = Number(s.lag_blocks) <= 2;
+      $('st-dot').className = 'dot ' + (ok ? 'green' : 'amber');
+      $('st-label').textContent = ok ? '已追平' : '追块中';
+      $('st-label').style.color = ok ? 'var(--green)' : 'var(--amber)';
+      $('st-time').textContent = new Date().toLocaleTimeString();
+    } catch (e) {
+      $('st-dot').className = 'dot red';
+      $('st-label').textContent = '后端连接异常';
+      $('st-label').style.color = 'var(--red)';
+    }
+  }
+
+  let busy = false;
+  async function poll() {
+    if (busy) return;
+    busy = true;
+    const mySeq = ++reqSeq;
+    try {
+      if (pollCycle % 12 === 0) await refreshMarketsIfNeeded();
+      await Promise.all([
+        refreshStatus(),
+        refreshMarketPanels(mySeq).catch(() => {}),
+        (pollCycle % 2 === 1 && $('acct-input').value.trim() && /^clear1[a-z0-9]{20,}$/.test($('acct-input').value.trim())
+          ? refreshAccount().catch(() => {}) : Promise.resolve())
+      ]);
+      pollCycle++;
+    } finally {
+      busy = false;
+    }
+  }
+
+  renderTabs();
+  poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>

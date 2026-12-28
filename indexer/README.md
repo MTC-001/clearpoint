@@ -114,6 +114,9 @@ curl -s http://127.0.0.1:18081/api/indexer/status
 
 服务基础地址：`http://127.0.0.1:18081`。所有金额、价格、数量字段在 JSON 中均为整数或整数字符串（底层 `BigInteger` / PostgreSQL `NUMERIC(38,0)`，无浮点）。
 
+- **实时看盘网页**：浏览器直接打开 `http://127.0.0.1:18081/`（`src/main/resources/static/index.html`，纯内联 CSS/JS、零外部 CDN，1.2 秒轮询盘口/成交/状态并提供账户查询）。截图验证（M5）console 0 报错。
+- **市场列表接口**：`GET /api/markets` 返回 `{"chain_id":"...","count":...,"markets":[...]}`（数据库中已知市场列表）。
+
 ```bash
 # 1. 索引同步状态
 curl -s http://127.0.0.1:18081/api/indexer/status

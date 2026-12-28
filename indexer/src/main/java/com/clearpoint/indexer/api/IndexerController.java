@@ -27,6 +27,17 @@ public class IndexerController {
         return ResponseEntity.ok(syncService.statusInfo());
     }
 
+    @GetMapping("/api/markets")
+    public ResponseEntity<Map<String, Object>> markets() {
+        String cid = syncService.chainId();
+        List<String> markets = repo.findMarkets(cid);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("chain_id", cid);
+        out.put("count", markets.size());
+        out.put("markets", markets);
+        return ResponseEntity.ok(out);
+    }
+
     @GetMapping("/api/markets/{marketId}/trades")
     public ResponseEntity<Map<String, Object>> marketTrades(
             @PathVariable String marketId,
