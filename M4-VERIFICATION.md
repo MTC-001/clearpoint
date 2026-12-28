@@ -460,4 +460,9 @@ HTTP_CODE=200，`"count":9`（该地址作为 buyer 或 seller 参与的成交�
 - `git check-ignore` 确认 `indexer/.env` 与 `indexer/target/clearpoint-indexer.jar` 命中忽略规则；`git ls-files` 不含 `.env`、`target/`、节点私钥或 `build/` 下任何文件。
 - 本服务除 `.env` 未入库外，`indexer/settings.xml`（公开镜像地址，无凭证）、提案/脚本均不含任何私钥或密码（数据库连接密码通过环境变量读取）。
 
-（Git 提交哈希记录见下方追加的真实 `git log` 输出。）
+主提交完成后执行 `git log -1 --oneline` 的真实输出：
+
+```text
+50551c9 feat(indexer): M4 off-chain orderbook trade/order indexer with PostgreSQL and REST API
+```
+
